@@ -53,14 +53,14 @@
   ],
   "scripts": {
     "build": "npm run clean && npm run compile",
-    "clean": "rm -rf lib",
+    "clean": "node -e \"require('fs').rmSync('lib', { recursive: true, force: true })\"",
     "compile": "tsc -p tsconfig.build.lenient.json",
     "compile:watch": "tsc --watch",
     "lint": "eslint src/**/*.ts --format=compact",
     "lint:fix": "eslint src/**/*.ts --fix",
     "type-check": "tsc -p tsconfig.build.lenient.json --noEmit --pretty",
     "autofix": "npm run lint:fix && npm run type-check",
-    "test": "node tests/frontend-bindings.test.js && node tests/backend-container.test.js",
+    "test": "npm run test:built",
     "package": "npm pack",
     "prepack": "npm run build",
     "validate:phase6": "node tests/phase6-validation.js",
@@ -80,7 +80,8 @@
     "deploy:local": "docker-compose up -d",
     "version": "npm run build && git add -A",
     "postversion": "git push && git push --tags",
-    "pretest": "npm run build"
+    "pretest": "npm run build",
+    "test:built": "node tests/frontend-bindings.test.js && node tests/backend-container.test.js"
   },
   "devDependencies": {
     "@types/node": "^18.19.127",

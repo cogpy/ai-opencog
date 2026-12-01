@@ -35,4 +35,4 @@ jobs:
 
       # Frontend binding audit, then the backend module loaded in a real container.
       - name: Test
-        run: node tests/frontend-bindings.test.js && node tests/backend-container.test.js
+        run: npm run test:built

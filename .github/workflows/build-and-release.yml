@@ -229,9 +229,14 @@ jobs:
   test:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        node-version: [16, 18, 20]
+        # Theia 1.64 needs Node 18 or later.
+        node-version: [18, 20]
+    defaults:
+      run:
+        working-directory: ai-opencog
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -240,16 +245,16 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: ai-opencog/package-lock.json
 
-      - name: Test package installation
-        run: |
-          cd ai-opencog
-          echo "Testing on ${{ matrix.os }} with Node.js ${{ matrix.node-version }}"
-          node --version
-          npm --version
-          
-          # Test that package.json is valid
-          node -e "console.log('Package name:', require('./package.json').name)"
-          
-          # Test TypeScript compilation setup
-          npx tsc --version
+      # This job used to run a bare `npx tsc --version`, which with nothing installed
+      # fetches the unrelated `tsc` package and fails. It builds and tests the package now.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm run test:built
