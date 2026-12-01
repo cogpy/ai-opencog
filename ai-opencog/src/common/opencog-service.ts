@@ -275,4 +275,5 @@ export interface OpenCogService {
     }>;
 }
 
-export const OpenCogService = 'OpenCogService';
+// Same identity as OpenCogServiceSymbol: classes inject this, modules bind either.
+export const OpenCogService = Symbol.for('OpenCogService');

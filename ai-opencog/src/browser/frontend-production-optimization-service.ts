@@ -17,8 +17,8 @@
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { WebSocketConnectionProvider } from '@theia/core/lib/browser/messaging';
 import { Event, Emitter } from '@theia/core/lib/common/event';
+import { ProductionOptimizationService } from '../common/production-optimization-service';
 import { 
-    ProductionOptimizationService,
     PRODUCTION_OPTIMIZATION_SERVICE_PATH,
     ProductionMetrics,
     SystemHealth,

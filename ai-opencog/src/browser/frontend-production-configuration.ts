@@ -20,11 +20,8 @@ import { PreferenceService } from '@theia/core/lib/browser';
 @injectable()
 export class FrontendProductionConfigurationService extends ProductionConfigurationService {
 
-    @inject(PreferenceService)
-    protected override readonly preferenceService: PreferenceService;
-
-    constructor() {
-        super();
+    constructor(@inject(PreferenceService) preferenceService: PreferenceService) {
+        super(preferenceService);
     }
 
     /**

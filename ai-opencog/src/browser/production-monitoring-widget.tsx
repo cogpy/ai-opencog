@@ -16,6 +16,7 @@
 
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { ReactWidget } from '@theia/core/lib/browser/widgets/react-widget';
+import { Message } from '@theia/core/shared/@lumino/messaging';
 import { MessageService } from '@theia/core/lib/common/message-service';
 import React, { useEffect, useState } from 'react';
 import { ProductionOptimizationService, ProductionMetrics, SystemHealth, AlertEvent, ProductionOptimizationServiceSymbol } from '../common';
@@ -41,8 +42,8 @@ export class ProductionMonitoringWidget extends ReactWidget {
         this.addClass('production-monitoring-widget');
     }
 
-    protected onActivateRequest(): void {
-        super.onActivateRequest();
+    protected onActivateRequest(msg: Message): void {
+        super.onActivateRequest(msg);
         this.update();
     }
 

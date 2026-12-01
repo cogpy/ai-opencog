@@ -37,7 +37,6 @@ export class ProductionMonitoringContribution implements CommandContribution, Me
 
     registerCommands(commands: CommandRegistry): void {
         commands.registerCommand(ProductionCommands.OPEN_PRODUCTION_MONITORING, {
-            label: 'Production Monitoring',
             execute: () => this.openProductionMonitoring()
         });
     }
@@ -53,6 +52,6 @@ export class ProductionMonitoringContribution implements CommandContribution, Me
     protected async openProductionMonitoring(): Promise<void> {
         const widget = await this.widgetManager.getOrCreateWidget(PRODUCTION_MONITORING_WIDGET_ID);
         this.shell.addWidget(widget, { area: 'main' });
-        this.shell.activateWidget(widget);
+        this.shell.activateWidget(widget.id);
     }
 }

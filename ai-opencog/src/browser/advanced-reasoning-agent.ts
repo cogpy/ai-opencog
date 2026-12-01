@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import type { PromptVariantSet, LanguageModelRequirement, AgentSpecificVariables } from '@theia/ai-core';
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { Agent } from '@theia/ai-core/lib/common/agent';
 import { WorkspaceService } from '@theia/workspace/lib/browser';
@@ -32,7 +33,7 @@ export interface ProblemContext {
     id: string;
     title: string;
     description: string;
-    domain: 'architecture' | 'performance' | 'security' | 'debugging' | 'design' | 'integration' | 'scalability';
+    domain: 'architecture' | 'performance' | 'security' | 'debugging' | 'design' | 'integration' | 'scalability' | 'code-analysis' | 'general';
     complexity: 'low' | 'medium' | 'high' | 'expert';
     constraints: string[];
     goals: string[];
@@ -105,7 +106,13 @@ export interface ReasoningSolution {
  */
 @injectable()
 export class AdvancedReasoningAgent implements Agent {
+    readonly variables: string[] = [];
+    readonly prompts: PromptVariantSet[] = [];
+    readonly languageModelRequirements: LanguageModelRequirement[] = [];
+    readonly agentSpecificVariables: AgentSpecificVariables[] = [];
+    readonly functions: string[] = [];
 
+    readonly description = 'Deductive, inductive and abductive reasoning over the OpenCog AtomSpace';
     id = 'advanced-reasoning-agent';
     name = 'Advanced Reasoning Agent';
 

@@ -61,6 +61,8 @@ export interface EnvironmentMetrics {
     warningCount?: number;
     testResults?: TestResults;
     performance?: PerformanceMetrics;
+    timestamp?: number;
+    metadata?: Record<string, any>;
 }
 
 /**
@@ -83,6 +85,9 @@ export interface PerformanceMetrics {
     memory?: number;
     responseTime?: number;
     uptime?: number;
+    throughput?: number;
+    errorRate?: number;
+    resourceUtilization?: Record<string, number>;
 }
 
 /**

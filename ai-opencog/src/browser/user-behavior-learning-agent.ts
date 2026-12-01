@@ -15,7 +15,8 @@
 // *****************************************************************************
 
 import { injectable, inject } from '@theia/core/shared/inversify';
-import { Agent, LanguageModelRequirement } from '@theia/ai-core/lib/common/agent';
+import { Agent } from '@theia/ai-core/lib/common/agent';
+import { LanguageModelRequirement } from '@theia/ai-core/lib/common/language-model';
 import { WorkspaceService } from '@theia/workspace/lib/browser';
 import { EditorManager } from '@theia/editor/lib/browser';
 import { FileService } from '@theia/filesystem/lib/browser/file-service';
@@ -395,17 +396,17 @@ Provide specific, actionable recommendations tailored to this user's behavior pa
         this.editorManager.onCurrentEditorChanged(editor => {
             if (editor) {
                 this.trackUserBehavior('default-user', 'editor-switch', {
-                    fileName: editor.uri.path.base,
-                    fileType: editor.uri.path.ext
+                    fileName: editor.editor.uri.path.base,
+                    fileType: editor.editor.uri.path.ext
                 });
             }
         });
 
         // Track workspace events
-        this.workspaceService.onWorkspaceChanged(workspace => {
-            if (workspace) {
+        this.workspaceService.onWorkspaceChanged(roots => {
+            if (roots.length > 0) {
                 this.trackUserBehavior('default-user', 'workspace-change', {
-                    workspacePath: workspace.resource.path.toString()
+                    workspacePath: roots[0].resource.path.toString()
                 });
             }
         });

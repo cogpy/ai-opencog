@@ -18,14 +18,14 @@ import { injectable, inject, postConstruct } from '@theia/core/shared/inversify'
 import { Emitter, Event, Disposable, DisposableCollection } from '@theia/core';
 import { EditorManager } from '@theia/editor/lib/browser';
 import { WorkspaceService } from '@theia/workspace/lib/browser';
-import { FileService } from '@theia/filesystem/lib/browser';
+import { FileService } from '@theia/filesystem/lib/browser/file-service';
 import { CommandRegistry } from '@theia/core/lib/common/command';
 import { KeybindingRegistry } from '@theia/core/lib/browser/keybinding';
 import { UserBehaviorLearningAgent } from './user-behavior-learning-agent';
 import { LearningAgent } from './enhanced-learning-agent';
 
 export interface UserInteractionEvent {
-    type: 'editor' | 'command' | 'file' | 'keyboard' | 'workspace';
+    type: 'editor' | 'command' | 'file' | 'keyboard' | 'workspace' | 'session';
     action: string;
     timestamp: number;
     context: Record<string, any>;
@@ -34,8 +34,6 @@ export interface UserInteractionEvent {
     duration?: number;
     success?: boolean;
 }
-
-export const UserBehaviorMonitorService = Symbol('UserBehaviorMonitorService');
 
 /**
  * Service that monitors user interactions across the IDE and feeds data to learning agents
@@ -117,9 +115,9 @@ export class UserBehaviorMonitorService implements Disposable {
             this.editorManager.onCurrentEditorChanged(editor => {
                 if (editor) {
                     this.emitBehaviorEvent('editor-switch', 'editor', {
-                        fileName: editor.uri.path.base,
-                        fileType: editor.uri.path.ext,
-                        language: editor.document.languageId
+                        fileName: editor.editor.uri.path.base,
+                        fileType: editor.editor.uri.path.ext,
+                        language: editor.editor.document.languageId
                     });
                 }
             })
@@ -130,7 +128,7 @@ export class UserBehaviorMonitorService implements Disposable {
             this.editorManager.onActiveEditorChanged(editor => {
                 if (editor) {
                     this.emitBehaviorEvent('editor-focus', 'editor', {
-                        fileName: editor.uri.path.base,
+                        fileName: editor.editor.uri.path.base,
                         previousActivity: Date.now() - this.lastEditorActivity
                     });
                     this.lastEditorActivity = Date.now();
@@ -139,17 +137,17 @@ export class UserBehaviorMonitorService implements Disposable {
         );
 
         // Monitor text changes (throttled)
-        let textChangeTimeout: NodeJS.Timeout;
+        let textChangeTimeout: ReturnType<typeof setTimeout> | undefined;
         this.disposables.push(
             this.editorManager.onCurrentEditorChanged(editor => {
-                if (editor && editor.document) {
-                    const document = editor.document;
+                if (editor) {
+                    const textEditor = editor.editor;
                     this.disposables.push(
-                        document.onDidChangeContent(e => {
+                        textEditor.onDocumentContentChanged(e => {
                             clearTimeout(textChangeTimeout);
                             textChangeTimeout = setTimeout(() => {
                                 this.emitBehaviorEvent('text-edit', 'editor', {
-                                    fileName: editor.uri.path.base,
+                                    fileName: textEditor.uri.path.base,
                                     changeCount: e.contentChanges.length,
                                     linesChanged: this.countLinesChanged(e.contentChanges)
                                 });
@@ -220,11 +218,11 @@ export class UserBehaviorMonitorService implements Disposable {
     private setupWorkspaceMonitoring(): void {
         // Monitor workspace changes
         this.disposables.push(
-            this.workspaceService.onWorkspaceChanged(workspace => {
-                if (workspace) {
+            this.workspaceService.onWorkspaceChanged(roots => {
+                if (roots.length > 0) {
                     this.emitBehaviorEvent('workspace-change', 'workspace', {
-                        workspacePath: workspace.resource.path.toString(),
-                        isMultiRoot: workspace.isDirectory
+                        workspacePath: roots[0].resource.path.toString(),
+                        isMultiRoot: roots.length > 1
                     });
                 }
             })
@@ -232,10 +230,10 @@ export class UserBehaviorMonitorService implements Disposable {
 
         // Monitor workspace location changes
         this.disposables.push(
-            this.workspaceService.onWorkspaceLocationChanged(locations => {
+            this.workspaceService.onWorkspaceLocationChanged(location => {
                 this.emitBehaviorEvent('workspace-location-change', 'workspace', {
-                    locationCount: locations.length,
-                    locations: locations.map(l => l.toString())
+                    locationCount: location ? 1 : 0,
+                    locations: location ? [location.resource.toString()] : []
                 });
             })
         );

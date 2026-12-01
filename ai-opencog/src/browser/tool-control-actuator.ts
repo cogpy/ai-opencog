@@ -15,11 +15,11 @@
 // *****************************************************************************
 
 import { injectable, inject } from '@theia/core/shared/inversify';
-import { PreferenceService } from '@theia/core/lib/browser/preferences/preference-service';
+import { PreferenceService, PreferenceScope } from '@theia/core/lib/browser/preferences/preference-service';
 import { TaskService } from '@theia/task/lib/browser/task-service';
-import { TaskConfiguration } from '@theia/task/lib/common/task-protocol';
-import { DebugService } from '@theia/debug/lib/browser/debug-service';
-import { DebugConfiguration } from '@theia/debug/lib/common/debug-common';
+import { TaskConfiguration, TaskScope } from '@theia/task/lib/common/task-protocol';
+import { DebugSessionManager } from '@theia/debug/lib/browser/debug-session-manager';
+import { DebugConfiguration } from '@theia/debug/lib/common/debug-configuration';
 import { EditorConfiguration, BuildConfiguration, ActuatorResult, Actuator } from '../common/sensor-motor-types';
 
 /**
@@ -31,7 +31,7 @@ export class ToolControlActuator implements Actuator {
     constructor(
         @inject(PreferenceService) private readonly preferenceService: PreferenceService,
         @inject(TaskService) private readonly taskService: TaskService,
-        @inject(DebugService) private readonly debugService: DebugService
+        @inject(DebugSessionManager) private readonly debugSessions: DebugSessionManager
     ) {}
 
     async execute(parameters: any): Promise<ActuatorResult> {
@@ -72,6 +72,14 @@ export class ToolControlActuator implements Actuator {
         return true; // Tool control is always available
     }
 
+    private toPreferenceScope(scope: EditorConfiguration['scope']): PreferenceScope {
+        switch (scope) {
+            case 'user': return PreferenceScope.User;
+            case 'folder': return PreferenceScope.Folder;
+            default: return PreferenceScope.Workspace;
+        }
+    }
+
     private async configureEditor(config: EditorConfiguration): Promise<ActuatorResult> {
         try {
             const changes: any[] = [];
@@ -80,7 +88,7 @@ export class ToolControlActuator implements Actuator {
                 const currentValue = this.preferenceService.get(key);
                 
                 if (currentValue !== value) {
-                    await this.preferenceService.set(key, value, config.scope);
+                    await this.preferenceService.set(key, value, this.toPreferenceScope(config.scope));
                     changes.push({
                         setting: key,
                         oldValue: currentValue,
@@ -113,6 +121,7 @@ export class ToolControlActuator implements Actuator {
         try {
             // Create a build task configuration
             const taskConfig: TaskConfiguration = {
+                _scope: TaskScope.Workspace,
                 type: 'shell',
                 label: `Build ${config.target || 'default'}`,
                 command: this.getBuildCommand(config),
@@ -123,7 +132,7 @@ export class ToolControlActuator implements Actuator {
             };
 
             // Execute the build task
-            const taskInfo = await this.taskService.run(taskConfig.label, taskConfig);
+            const taskInfo = await this.taskService.runTask(taskConfig);
             
             if (taskInfo) {
                 return {
@@ -165,7 +174,7 @@ export class ToolControlActuator implements Actuator {
                 ...config.options
             };
 
-            await this.debugService.start(debugConfig);
+            await this.debugSessions.start({ name: debugConfig.name, configuration: debugConfig });
 
             return {
                 success: true,
@@ -246,6 +255,7 @@ export class ToolControlActuator implements Actuator {
         try {
             // Create a file watcher task for auto-build
             const taskConfig: TaskConfiguration = {
+                _scope: TaskScope.Workspace,
                 type: 'shell',
                 label: 'Auto Build Watcher',
                 command: buildCommand || 'npm run build',
@@ -337,6 +347,7 @@ export class ToolControlActuator implements Actuator {
 
             // Create test task configurations
             const testTask: TaskConfiguration = {
+                _scope: TaskScope.Workspace,
                 type: 'shell',
                 label: `Run Tests (${framework})`,
                 command: testCommand || 'npm test',
@@ -345,6 +356,7 @@ export class ToolControlActuator implements Actuator {
 
             if (watchMode) {
                 const watchTask: TaskConfiguration = {
+                    _scope: TaskScope.Workspace,
                     type: 'shell',
                     label: `Test Watch (${framework})`,
                     command: (testCommand || 'npm test') + ' -- --watch',
@@ -418,7 +430,7 @@ export class ToolControlActuator implements Actuator {
             'files.autoSave': this.preferenceService.get('files.autoSave')
         };
 
-        const tasks = await this.taskService.getTasks();
+        const tasks = await this.taskService.getTasks(this.taskService.startUserAction());
 
         return {
             editorSettings,

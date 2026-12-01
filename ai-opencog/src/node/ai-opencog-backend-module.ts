@@ -46,6 +46,7 @@ import { AtomSpaceService } from './atomspace-service';
 import { KnowledgeManagementServiceImpl } from './knowledge-management-service-impl';
 // Phase 2 backend components
 import { CodeAnalysisAgent } from './code-analysis-agent';
+import { Agent } from '@theia/ai-core/lib/common/agent';
 // Phase 3 reasoning engines
 import { PLNReasoningEngine, PatternMatchingEngine, CodeAnalysisReasoningEngine } from './reasoning-engines';
 // Phase 3 reasoning services
@@ -80,7 +81,7 @@ export default new ContainerModule(bind => {
     
     // Phase 2: Bind node-based code analysis agent
     bind(CodeAnalysisAgent).toSelf().inSingletonScope();
-    bind(Symbol.for('Agent')).to(CodeAnalysisAgent).inSingletonScope();
+    bind(Agent).toService(CodeAnalysisAgent);
     
     // Phase 3: Bind reasoning engines
     bind(PLNReasoningEngine).toSelf().inSingletonScope();

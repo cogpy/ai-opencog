@@ -15,8 +15,11 @@
 // *****************************************************************************
 
 import { injectable, inject } from '@theia/core/shared/inversify';
-import { ITextModel } from '@theia/monaco-editor-core/esm/vs/editor/common/model';
-import { Range } from '@theia/monaco-editor-core/esm/vs/editor/common/core/range';
+import * as monaco from '@theia/monaco-editor-core';
+
+type ITextModel = monaco.editor.ITextModel;
+const Range = monaco.Range;
+type Range = monaco.Range;
 import { OpenCogService } from '../common/opencog-service';
 import { PatternRecognitionAgent } from './pattern-recognition-agent';
 import { ReasoningQuery, PatternResult } from '../common/opencog-types';

@@ -64,7 +64,7 @@ export class CodeChangeSensor implements Sensor, Disposable {
         this.stop();
     }
 
-    private async handleFileChanges(changes: Array<{ resource: URI; type: number }>): Promise<void> {
+    private async handleFileChanges(changes: ReadonlyArray<{ resource: URI; type: number }>): Promise<void> {
         for (const change of changes) {
             const fileChange = await this.convertToFileChange(change);
             if (fileChange) {

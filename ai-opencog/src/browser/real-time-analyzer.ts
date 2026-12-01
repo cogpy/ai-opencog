@@ -16,7 +16,9 @@
 
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { Disposable, DisposableCollection } from '@theia/core/lib/common/disposable';
-import { ITextModel } from '@theia/monaco-editor-core/esm/vs/editor/common/model';
+import * as monaco from '@theia/monaco-editor-core';
+
+type ITextModel = monaco.editor.ITextModel;
 import { OpenCogService } from '../common/opencog-service';
 import { IntelligentRefactoringProvider, CodeQualityIssue } from './intelligent-refactoring';
 import { PatternRecognitionAgent } from './pattern-recognition-agent';

@@ -404,10 +404,10 @@ export class CognitiveAssistantWidget extends BaseWidget {
         if (activeEditor && activeEditor.editor) {
             this.context = {
                 ...this.context,
-                currentFile: activeEditor.editor.uri.path,
+                currentFile: activeEditor.editor.uri.path.toString(),
                 projectContext: {
                     language: activeEditor.editor.document.languageId,
-                    framework: this.detectFramework(activeEditor.editor.uri.path),
+                    framework: this.detectFramework(activeEditor.editor.uri.path.toString()),
                     dependencies: [] // Could be enhanced to detect actual dependencies
                 }
             };

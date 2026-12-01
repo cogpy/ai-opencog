@@ -15,10 +15,9 @@
 // *****************************************************************************
 
 import { injectable, inject } from '@theia/core/shared/inversify';
-import { Proxy, ProxyFactory } from '@theia/core/lib/common/messaging/proxy-factory';
+import { WebSocketConnectionProvider } from '@theia/core/lib/browser/messaging';
+import { KnowledgeManagementService, KNOWLEDGE_MANAGEMENT_SERVICE_PATH } from '../common/knowledge-management-service';
 import {
-    KnowledgeManagementService,
-    KNOWLEDGE_MANAGEMENT_SERVICE_PATH,
     KnowledgeGraph,
     KnowledgeCategory,
     KnowledgeDiscoveryQuery,
@@ -37,10 +36,10 @@ import { Atom } from '../common/opencog-types';
 @injectable()
 export class FrontendKnowledgeManagementService implements KnowledgeManagementService {
     
-    protected readonly proxy: Proxy<KnowledgeManagementService>;
+    protected readonly proxy: KnowledgeManagementService;
 
-    constructor(@inject(ProxyFactory) proxyFactory: ProxyFactory) {
-        this.proxy = proxyFactory.createProxy<KnowledgeManagementService>(KNOWLEDGE_MANAGEMENT_SERVICE_PATH);
+    constructor(@inject(WebSocketConnectionProvider) connectionProvider: WebSocketConnectionProvider) {
+        this.proxy = connectionProvider.createProxy<KnowledgeManagementService>(KNOWLEDGE_MANAGEMENT_SERVICE_PATH);
     }
 
     // Knowledge Graph Management
@@ -106,7 +105,7 @@ export class FrontendKnowledgeManagementService implements KnowledgeManagementSe
         return this.proxy.getCategories();
     }
 
-    async categorizeAtoms(graphId: string): Promise<Map<string, string[]>> {
+    async categorizeAtoms(graphId: string): Promise<Record<string, string[]>> {
         return this.proxy.categorizeAtoms(graphId);
     }
 

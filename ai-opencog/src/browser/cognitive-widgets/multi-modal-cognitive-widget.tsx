@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { Message } from '@theia/core/shared/@lumino/messaging';
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { ReactWidget } from '@theia/core/lib/browser/widgets/react-widget';
 import { DisposableCollection } from '@theia/core/lib/common/disposable';
@@ -59,9 +60,9 @@ export class MultiModalCognitiveWidget extends ReactWidget {
         this.update();
     }
 
-    protected onCloseRequest(): void {
+    protected onCloseRequest(msg: Message): void {
         this.toDispose.dispose();
-        super.onCloseRequest();
+        super.onCloseRequest(msg);
     }
 
     protected render(): React.ReactNode {

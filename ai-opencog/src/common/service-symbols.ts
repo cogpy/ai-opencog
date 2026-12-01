@@ -46,11 +46,7 @@ export const DistributedReasoningServiceSymbol = Symbol.for('DistributedReasonin
 // Community services
 export const CommunityEnhancementServiceSymbol = Symbol.for('CommunityEnhancementService');
 
-// Widget factory symbol to avoid TS2693 errors
-export const WidgetFactorySymbol = Symbol.for('WidgetFactory');
-
-// Contribution symbols to avoid TS2693 errors
-export const FrontendApplicationContributionSymbol = Symbol.for('FrontendApplicationContribution');
-export const CommandContributionSymbol = Symbol.for('CommandContribution');
-export const MenuContributionSymbol = Symbol.for('MenuContribution');
-export const ChatAgentSymbol = Symbol.for('ChatAgent');
+// Theia's own identifiers (WidgetFactory, CommandContribution, MenuContribution,
+// FrontendApplicationContribution, Agent, ChatAgent) are unique symbols and must be
+// imported from Theia: a Symbol.for() of the same name is a different key, and a
+// binding made under it is never seen by the framework.

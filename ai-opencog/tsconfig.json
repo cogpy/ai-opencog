@@ -3,7 +3,10 @@
     "target": "ES2022",
     "module": "commonjs",
     "moduleResolution": "node",
-    "lib": ["ES2022", "dom"],
+    "lib": [
+      "ES2022",
+      "dom"
+    ],
     "jsx": "react",
     "types": [],
     "strict": false,
@@ -26,7 +29,9 @@
     "noUnusedParameters": false,
     "baseUrl": ".",
     "paths": {
-      "@theia/*": ["node_modules/@theia/*"]
+      "@theia/*": [
+        "node_modules/@theia/*"
+      ]
     }
   },
   "include": [
@@ -36,7 +41,6 @@
     "node_modules",
     "lib",
     "**/*.spec.ts",
-    "**/*.test.ts",
-    "src/browser/**/*.ts"
+    "**/*.test.ts"
   ]
 }

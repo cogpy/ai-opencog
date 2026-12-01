@@ -128,7 +128,8 @@ export class CognitiveEditorIntegration implements Disposable {
                         edit: {
                             edits: suggestion.changes.map(change => ({
                                 resource: model.uri,
-                                edit: {
+                                versionId: undefined,
+                                textEdit: {
                                     range: change.range,
                                     text: change.newText
                                 }
@@ -309,10 +310,9 @@ export class CognitiveEditorIntegration implements Disposable {
      */
     async applyCognitiveRefactoring(suggestionId: string, fileUri: string): Promise<boolean> {
         // Find the editor for the file
-        const editor = this.editorManager.all.find(e => 
-            e instanceof MonacoEditor && 
-            e.getControl().getModel()?.uri.toString() === fileUri
-        ) as MonacoEditor;
+        const editor = this.editorManager.all
+            .map(widget => MonacoEditor.get(widget))
+            .find(e => e?.getControl().getModel()?.uri.toString() === fileUri);
 
         if (!editor) {
             return false;

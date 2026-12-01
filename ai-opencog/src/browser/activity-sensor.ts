@@ -17,10 +17,10 @@
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { Disposable, DisposableCollection } from '@theia/core/lib/common/disposable';
 import { EditorManager } from '@theia/editor/lib/browser/editor-manager';
-import { NavigatorContribution } from '@theia/navigator/lib/browser/navigator-contribution';
+import { FileNavigatorContribution } from '@theia/navigator/lib/browser/navigator-contribution';
 import { TerminalService } from '@theia/terminal/lib/browser/base/terminal-service';
-import { TaskService } from '@theia/task/lib/browser/task-service';
-import { DebugService } from '@theia/debug/lib/browser/debug-service';
+import { TaskWatcher } from '@theia/task/lib/common/task-watcher';
+import { DebugSessionManager } from '@theia/debug/lib/browser/debug-session-manager';
 import { OpenCogService } from '../common/opencog-service';
 import { Atom } from '../common/opencog-types';
 import { UserActivity, Sensor } from '../common/sensor-motor-types';
@@ -35,13 +35,14 @@ export class ActivitySensor implements Sensor, Disposable {
     protected active = false;
     protected activityHistory: UserActivity[] = [];
     private readonly maxHistorySize = 1000;
+    private readonly taskStartTimes = new Map<number, number>();
 
     constructor(
         @inject(EditorManager) private readonly editorManager: EditorManager,
-        @inject(NavigatorContribution) private readonly navigator: NavigatorContribution,
+        @inject(FileNavigatorContribution) private readonly navigator: FileNavigatorContribution,
         @inject(TerminalService) private readonly terminalService: TerminalService,
-        @inject(TaskService) private readonly taskService: TaskService,
-        @inject(DebugService) private readonly debugService: DebugService,
+        @inject(TaskWatcher) private readonly taskWatcher: TaskWatcher,
+        @inject(DebugSessionManager) private readonly debugSessions: DebugSessionManager,
         @inject(OpenCogService) private readonly opencog: OpenCogService
     ) {}
 
@@ -111,8 +112,8 @@ export class ActivitySensor implements Sensor, Disposable {
                             timestamp: Date.now(),
                             context: {
                                 file: editor.uri.toString(),
-                                line: position.lineNumber,
-                                column: position.column
+                                line: position.line,
+                                column: position.character
                             }
                         });
                     });
@@ -125,7 +126,7 @@ export class ActivitySensor implements Sensor, Disposable {
                             timestamp: Date.now(),
                             context: {
                                 file: editor.uri.toString(),
-                                selection: selection.text
+                                selection: editor.document.getText(selection)
                             }
                         });
                     });
@@ -186,7 +187,7 @@ export class ActivitySensor implements Sensor, Disposable {
         );
 
         this.disposables.push(
-            this.terminalService.onDidChangeActiveTerminal(terminal => {
+            this.terminalService.onDidChangeCurrentTerminal(terminal => {
                 if (terminal) {
                     this.recordActivity({
                         type: 'build',
@@ -202,7 +203,8 @@ export class ActivitySensor implements Sensor, Disposable {
     private setupTaskMonitoring(): void {
         // Monitor task execution
         this.disposables.push(
-            this.taskService.onDidStartTask(task => {
+            this.taskWatcher.onTaskCreated(task => {
+                this.taskStartTimes.set(task.taskId, Date.now());
                 this.recordActivity({
                     type: 'build',
                     details: { 
@@ -217,17 +219,19 @@ export class ActivitySensor implements Sensor, Disposable {
         );
 
         this.disposables.push(
-            this.taskService.onDidEndTask(result => {
+            this.taskWatcher.onTaskExit(result => {
+                const startTime = this.taskStartTimes.get(result.taskId);
+                this.taskStartTimes.delete(result.taskId);
                 this.recordActivity({
                     type: 'build',
                     details: { 
                         action: 'task-end',
-                        taskLabel: result.task.config.label,
-                        exitCode: result.exitCode
+                        taskLabel: result.config?.label,
+                        exitCode: result.code
                     },
                     timestamp: Date.now(),
-                    duration: Date.now() - (result.task as any).startTime,
-                    context: { task: result.task.config.label }
+                    duration: startTime === undefined ? undefined : Date.now() - startTime,
+                    context: { task: result.config?.label }
                 });
             })
         );
@@ -236,7 +240,7 @@ export class ActivitySensor implements Sensor, Disposable {
     private setupDebugMonitoring(): void {
         // Monitor debug session lifecycle
         this.disposables.push(
-            this.debugService.onDidStartDebugSession(session => {
+            this.debugSessions.onDidStartDebugSession(session => {
                 this.recordActivity({
                     type: 'debug',
                     details: { 
@@ -251,7 +255,7 @@ export class ActivitySensor implements Sensor, Disposable {
         );
 
         this.disposables.push(
-            this.debugService.onDidTerminateDebugSession(session => {
+            this.debugSessions.onDidDestroyDebugSession(session => {
                 this.recordActivity({
                     type: 'debug',
                     details: { 
@@ -266,14 +270,12 @@ export class ActivitySensor implements Sensor, Disposable {
 
         // Monitor breakpoint changes
         this.disposables.push(
-            this.debugService.getModel().onDidChangeBreakpoints(event => {
+            this.debugSessions.onDidChangeBreakpoints(event => {
                 this.recordActivity({
                     type: 'debug',
                     details: { 
                         action: 'breakpoint-change',
-                        added: event.added?.length || 0,
-                        removed: event.removed?.length || 0,
-                        changed: event.changed?.length || 0
+                        uri: event.uri.toString()
                     },
                     timestamp: Date.now()
                 });

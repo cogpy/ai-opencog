@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import type { PromptVariantSet, LanguageModelRequirement, AgentSpecificVariables } from '@theia/ai-core';
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { Agent } from '@theia/ai-core/lib/common/agent';
 import { AgentService } from '@theia/ai-core/lib/common/agent-service';
@@ -28,7 +29,13 @@ import { KnowledgeGraph, KnowledgeDiscoveryQuery } from '../common/knowledge-man
  */
 @injectable()
 export class CodeAnalysisAgent implements Agent {
+    readonly variables: string[] = [];
+    readonly prompts: PromptVariantSet[] = [];
+    readonly languageModelRequirements: LanguageModelRequirement[] = [];
+    readonly agentSpecificVariables: AgentSpecificVariables[] = [];
+    readonly functions: string[] = [];
 
+    readonly description = 'Analyses code through the OpenCog AtomSpace and a software-engineering knowledge graph';
     id: string = 'code-analysis-agent';
     name: string = 'Code Analysis Agent';
     private codeKnowledgeGraph: KnowledgeGraph | undefined;

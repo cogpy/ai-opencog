@@ -15,10 +15,12 @@
 // *****************************************************************************
 
 import { injectable, inject } from '@theia/core/shared/inversify';
-import { Agent, LanguageModelRequirement } from '@theia/ai-core/lib/common/agent';
+import { Agent } from '@theia/ai-core/lib/common/agent';
+import { LanguageModelRequirement } from '@theia/ai-core/lib/common/language-model';
 import { WorkspaceService } from '@theia/workspace/lib/browser/workspace-service';
 import { EditorManager } from '@theia/editor/lib/browser/editor-manager';
 import { MonacoEditor } from '@theia/monaco/lib/browser/monaco-editor';
+import * as monaco from '@theia/monaco-editor-core';
 import { OpenCogService, KnowledgeManagementService } from '../common';
 import { 
     Atom, 
@@ -62,11 +64,6 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
         @inject(WorkspaceService) private readonly workspaceService: WorkspaceService,
         @inject(EditorManager) private readonly editorManager: EditorManager
     ) {
-        super(
-            'comprehensive-cognitive-code-analysis', 
-            'Comprehensive Cognitive Code Analysis Agent', 
-            'Advanced cognitive code analysis with learning, adaptation, and collaborative intelligence'
-        );
         this.initializeCognitiveInfrastructure();
     }
 
@@ -237,7 +234,7 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
         // editor.getControl().deltaDecorations([], decorations);
     }
 
-    private async trackCursorBehavior(event: any, editor: MonacoEditor): void {
+    private async trackCursorBehavior(event: any, editor: MonacoEditor): Promise<void> {
         // Track user cursor patterns for behavior learning
         const userId = 'current-user'; // Would get from authentication service
         const action = {
@@ -255,12 +252,12 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
 
     private async learnFromCodingSession(uri: string, content: string): Promise<void> {
         const learningData: LearningData = {
+            type: 'behavioral',
             input: content,
-            output: 'coding-session',
+            expectedOutput: 'coding-session',
             context: {
-                uri,
-                timestamp: Date.now(),
-                sessionType: 'interactive-coding'
+                context: { uri, sessionType: 'interactive-coding' },
+                timestamp: Date.now()
             },
             feedback: {
                 rating: 5, // Neutral rating for ongoing session
@@ -302,7 +299,7 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
         const patterns = await this.openCogService.getUserBehaviorPatterns(userId);
         
         for (const pattern of patterns) {
-            this.userBehaviorPatterns.set(pattern.patternType, pattern);
+            this.userBehaviorPatterns.set(pattern.pattern, pattern);
         }
     }
 

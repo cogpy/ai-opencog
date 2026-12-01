@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import type { PromptVariantSet, LanguageModelRequirement, AgentSpecificVariables } from '@theia/ai-core';
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { Agent } from '@theia/ai-core';
 import { OpenCogService } from '../common/opencog-service';
@@ -41,6 +42,9 @@ import {
  */
 @injectable()
 export class AdvancedLearningAgent implements Agent {
+    readonly prompts: PromptVariantSet[] = [];
+    readonly languageModelRequirements: LanguageModelRequirement[] = [];
+    readonly agentSpecificVariables: AgentSpecificVariables[] = [];
     readonly id = 'opencog-advanced-learning';
     readonly name = 'Advanced Learning Agent';
     readonly description = 'Specialized agent for advanced machine learning algorithms including deep learning, meta-learning, and ensemble methods';
