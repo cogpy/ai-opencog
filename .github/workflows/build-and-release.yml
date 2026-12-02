@@ -53,7 +53,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '20'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Setup package directory
@@ -176,7 +176,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '20'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Download build artifacts
@@ -231,8 +231,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        # Theia 1.64 needs Node 18 or later.
-        node-version: [18, 20]
+        # Node 20 or later: the spec suite loads Theia's browser modules under Node, and
+        # Theia's CommonJS code requires an ES-module-only dependency (p-queue), which
+        # Node 18 cannot do. Node 18 is also past its end of life.
+        node-version: [20, 22]
     defaults:
       run:
         working-directory: ai-opencog

@@ -20,7 +20,9 @@ npm test                  # the two wiring tests, then the spec suite (mocha)
   (`Agent`, `WidgetFactory`, `CommandContribution`, ...) is rebuilt with `Symbol.for()`. Theia's
   identifiers are unique symbols; a look-alike key is a binding the framework never reads.
 - `tests/backend-container.test.js` loads the built backend module into an inversify container,
-  resolves every service it binds and round-trips an atom thr- `npm run test:specs` runs every `src/**/*.spec.ts` under Mocha (301 tests). The specs load
+  resolves every service it binds and round-trips an atom thr- The tests need Node 20 or later (Theia's CommonJS code requires an ES-module-only package,
+  which Node 18 refuses).
+- `npm run test:specs` runs every `src/**/*.spec.ts` under Mocha (301 tests). The specs load
   the real Theia browser modules in a simulated DOM (`tests/setup/dom.js`); `src/test/theia-mocks.ts`
   supplies stand-ins for the Theia services, bound under the identifiers the classes inject.
 
