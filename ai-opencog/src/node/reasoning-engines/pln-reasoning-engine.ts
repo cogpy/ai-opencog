@@ -53,9 +53,12 @@ export class PLNReasoningEngine {
                 const antecedent = atom.outgoing[0];
                 const consequent = atom.outgoing[1];
                 
-                // Check if antecedent is true with sufficient confidence
-                if (this.isAtomTrue(antecedent)) {
-                    const inferredConsequent = this.applyModusPonens(antecedent, consequent, atom.truthValue);
+                // The antecedent holds if it carries a truth value saying so, or if the
+                // same atom is asserted on its own among the premises.
+                const asserted = antecedent.truthValue ? antecedent : atoms.find(candidate =>
+                    candidate !== atom && candidate.type === antecedent.type && candidate.name === antecedent.name && candidate.truthValue);
+                if (asserted && this.isAtomTrue(asserted)) {
+                    const inferredConsequent = this.applyModusPonens(asserted, consequent, atom.truthValue);
                     if (inferredConsequent) {
                         conclusions.push(inferredConsequent);
                     }

@@ -14,14 +14,15 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { withTheiaMocks } from '../test/theia-mocks';
 import { expect } from 'chai';
 import * as sinon from 'sinon';
 import { Container } from '@theia/core/shared/inversify';
 import { UserBehaviorLearningAgent } from '../browser/user-behavior-learning-agent';
 import { OpenCogService } from './opencog-service';
-import { WorkspaceService } from '@theia/workspace/lib/browser';
-import { EditorManager } from '@theia/editor/lib/browser';
-import { FileService } from '@theia/filesystem/lib/browser';
+import { WorkspaceService } from '@theia/workspace/lib/browser/workspace-service';
+import { EditorManager } from '@theia/editor/lib/browser/editor-manager';
+import { FileService } from '@theia/filesystem/lib/browser/file-service';
 import { VariableResolverService } from '@theia/variable-resolver/lib/browser';
 import { LearningData, UserBehaviorPattern, UserFeedback } from './opencog-types';
 
@@ -35,7 +36,7 @@ describe('UserBehaviorLearningAgent', () => {
     let mockVariableService: sinon.SinonStubbedInstance<VariableResolverService>;
 
     beforeEach(() => {
-        container = new Container();
+        container = withTheiaMocks(new Container());
         
         // Create mocks
         mockOpenCogService = {
@@ -50,6 +51,7 @@ describe('UserBehaviorLearningAgent', () => {
         } as any;
 
         mockWorkspaceService = {
+            onWorkspaceChanged: sinon.stub().returns({ dispose: sinon.stub() }),
             workspace: {
                 resource: {
                     toString: sinon.stub().returns('file:///test/workspace')
@@ -98,9 +100,10 @@ describe('UserBehaviorLearningAgent', () => {
 
         it('should have behavior analysis prompts', () => {
             expect(agent.prompts).to.have.length.greaterThan(0);
-            const behaviorPrompt = agent.prompts.find(p => p.id === 'behavior-analysis-prompt');
+            // A Theia prompt variant set: the prompt is its default variant.
+            const behaviorPrompt = agent.prompts.map(p => p.defaultVariant).find(v => v.id === 'behavior-analysis-prompt');
             expect(behaviorPrompt).to.exist;
-            expect(behaviorPrompt!.content).to.contain('Analyze user behavior patterns');
+            expect(behaviorPrompt!.template).to.contain('Analyze user behavior patterns');
         });
     });
 
@@ -119,7 +122,7 @@ describe('UserBehaviorLearningAgent', () => {
             const learningCall = mockOpenCogService.learn.getCall(0);
             const learningData = learningCall.args[0] as LearningData;
             expect(learningData.type).to.equal('behavioral');
-            expect(learningData.data.action).to.equal(action);
+            expect(learningData.input.action).to.equal(action);
             expect(learningData.context.userId).to.equal(userId);
         });
 
@@ -132,7 +135,7 @@ describe('UserBehaviorLearningAgent', () => {
 
             const learningCall = mockOpenCogService.learn.getCall(0);
             const learningData = learningCall.args[0] as LearningData;
-            expect(learningData.data.success).to.equal(false);
+            expect(learningData.input.success).to.equal(false);
         });
     });
 

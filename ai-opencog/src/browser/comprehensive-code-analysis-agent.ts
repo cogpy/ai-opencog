@@ -311,60 +311,60 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
         adaptToUserBehavior?: boolean;
         generateRecommendations?: boolean;
     }): Promise<any> {
-        try {
-            const content = await this.readFileContent(fileUri);
-            const analysisOptions = { includeCollaborativeInsights: true, adaptToUserBehavior: true, generateRecommendations: true, ...options };
+        const analysisOptions = { includeCollaborativeInsights: true, adaptToUserBehavior: true, generateRecommendations: true, ...options };
+        const failures: Record<string, string> = {};
+        // One layer failing (a backend service down, an unreadable file) must not take
+        // the whole analysis with it: the layer is reported as failed and the rest stands.
+        const settle = async <T>(layer: string, work: () => Promise<T>): Promise<T | null> => {
+            try {
+                return await work();
+            } catch (error) {
+                failures[layer] = error instanceof Error ? error.message : String(error);
+                console.warn(`Cognitive analysis: ${layer} layer failed for ${fileUri}:`, error);
+                return null;
+            }
+        };
 
-            // Multi-layered cognitive analysis
-            const results = await Promise.all([
-                this.performSemanticAnalysis(content, fileUri),
-                this.performArchitecturalAnalysis(content, fileUri),
-                this.performSecurityAnalysis(content, fileUri),
-                this.performPerformanceAnalysis(content, fileUri),
-                analysisOptions.includeCollaborativeInsights ? this.performCollaborativeAnalysis(content, fileUri) : Promise.resolve(null),
-                analysisOptions.adaptToUserBehavior ? this.performBehavioralAdaptation(content, fileUri) : Promise.resolve(null)
-            ]);
+        const content = (await settle('content', () => this.readFileContent(fileUri))) ?? '';
 
-            const [semantic, architectural, security, performance, collaborative, behavioral] = results;
+        const [semantic, architectural, security, performance, collaborative, behavioral] = await Promise.all([
+            settle('semantic', () => this.performSemanticAnalysis(content, fileUri)),
+            settle('architectural', () => this.performArchitecturalAnalysis(content, fileUri)),
+            settle('security', () => this.performSecurityAnalysis(content, fileUri)),
+            settle('performance', () => this.performPerformanceAnalysis(content, fileUri)),
+            analysisOptions.includeCollaborativeInsights ? settle('collaborative', () => this.performCollaborativeAnalysis(content, fileUri)) : Promise.resolve(null),
+            analysisOptions.adaptToUserBehavior ? settle('behavioral', () => this.performBehavioralAdaptation(content, fileUri)) : Promise.resolve(null)
+        ]);
 
-            // Synthesize results using cognitive reasoning
-            const synthesis = await this.synthesizeCognitiveResults({
-                semantic,
-                architectural,
-                security,
-                performance,
-                collaborative,
-                behavioral
-            }, fileUri);
+        const layers = { semantic, architectural, security, performance, collaborative, behavioral };
+        const synthesis = (await settle('synthesis', () => this.synthesizeCognitiveResults(layers, fileUri)))
+            ?? { overallScore: 0, confidence: 0, complexity: 0, maintainability: 0 };
 
-            // Generate comprehensive recommendations if requested
-            const recommendations = analysisOptions.generateRecommendations ? 
-                await this.generateComprehensiveRecommendations(synthesis) : [];
+        const recommendations = analysisOptions.generateRecommendations
+            ? (await settle('recommendations', () => this.generateComprehensiveRecommendations(synthesis))) ?? []
+            : [];
 
-            return {
-                fileUri,
-                timestamp: Date.now(),
-                analysis: {
-                    semantic,
-                    architectural,
-                    security,
-                    performance,
-                    collaborative,
-                    behavioral
-                },
-                synthesis,
-                recommendations,
-                cognitiveMetrics: {
-                    overallScore: synthesis.overallScore,
-                    confidenceLevel: synthesis.confidence,
-                    complexityScore: synthesis.complexity,
-                    maintainabilityScore: synthesis.maintainability
-                }
-            };
-        } catch (error) {
-            console.error('Comprehensive cognitive analysis failed:', error);
-            throw error;
-        }
+        // The session itself is something to learn from; failing to record it is not an analysis failure.
+        await settle('learning', () => this.openCogService.learnUserBehavior('current-user', 'code-analysis', {
+            fileUri,
+            layersCompleted: Object.values(layers).filter(layer => layer !== null).length
+        }));
+
+        return {
+            fileUri,
+            timestamp: Date.now(),
+            analysis: layers,
+            synthesis,
+            recommendations,
+            cognitiveMetrics: {
+                overallScore: synthesis.overallScore,
+                confidenceLevel: synthesis.confidence,
+                complexityScore: synthesis.complexity,
+                maintainabilityScore: synthesis.maintainability
+            },
+            degraded: Object.keys(failures).length > 0,
+            failures
+        };
     }
 
     private async performSemanticAnalysis(content: string, fileUri: string): Promise<any> {

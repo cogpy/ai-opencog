@@ -524,7 +524,8 @@ Provide actionable recommendations for improvement based on the learning data.`
         }
 
         return Array.from(transitions.entries())
-            .filter(([_, freq]) => freq > 3)
+            // Three times is a habit: the same hop made that often is worth a shortcut.
+            .filter(([_, freq]) => freq >= 3)
             .map(([transition, frequency]) => {
                 const [from, to] = transition.split('->');
                 return { from, to, frequency };

@@ -72,34 +72,133 @@ export class InductiveReasoningServiceImpl implements InductiveReasoningService 
 
     async generateCodeFromPatterns(patterns: any[], context?: string): Promise<{ code: string; confidence: number }> {
         try {
-            // Convert patterns to atoms
-            const patternAtoms = patterns.map(p => this.convertPatternToAtom(p));
-            
-            const query: ReasoningQuery = {
-                type: 'inductive',
-                atoms: patternAtoms,
-                context,
-                parameters: {
-                    codeGeneration: true,
-                    targetLanguage: this.detectLanguage(context)
+            const language = this.detectLanguage(context);
+            const descriptors = patterns.filter(p => p && typeof p === 'object' && !(p.type && p.name && p.outgoing));
+            const atomPatterns = patterns.filter(p => !descriptors.includes(p));
+
+            // Pattern descriptors ({ type: 'function', pattern: 'getter' }, ...) are
+            // synthesised directly; each one understood counts toward the confidence.
+            const synthesis = this.synthesizeFromDescriptors(descriptors, language, context);
+
+            // Patterns given as atoms are generalised by the engine, as before.
+            let engineCode = '';
+            let engineConfidence: number | undefined;
+            if (atomPatterns.length > 0) {
+                const result = await this.reasoningEngine.reason({
+                    type: 'inductive',
+                    atoms: atomPatterns.map(p => this.convertPatternToAtom(p)),
+                    context,
+                    parameters: { codeGeneration: true, targetLanguage: language }
+                });
+                if ((result.conclusion || []).length > 0) {
+                    engineCode = this.synthesizeCodeFromAtoms(result.conclusion!, context);
+                    engineConfidence = result.confidence;
                 }
-            };
-            
-            const result = await this.reasoningEngine.reason(query);
-            
-            // Generate code from reasoning result
-            const code = this.synthesizeCodeFromAtoms(result.conclusion || [], context);
-            
-            return {
-                code,
-                confidence: result.confidence
-            };
+            }
+
+            const code = [synthesis.code, engineCode].filter(Boolean).join('\n\n');
+            if (!code) {
+                return { code: '// No patterns found to generate code', confidence: 0 };
+            }
+            const confidences = [
+                ...(descriptors.length ? [0.9 * synthesis.understood / descriptors.length] : []),
+                ...(engineConfidence !== undefined ? [engineConfidence] : [])
+            ];
+            return { code, confidence: confidences.reduce((sum, c) => sum + c, 0) / confidences.length };
         } catch (error) {
             return {
-                code: `// Error generating code: ${error.message}`,
+                code: `// Error generating code: ${error instanceof Error ? error.message : String(error)}`,
                 confidence: 0
             };
         }
+    }
+
+    /**
+     * Code from pattern descriptors. `naming` descriptors set how identifiers are
+     * written; `function`/`method` descriptors each produce a member; a `class`
+     * descriptor, or a context that mentions a class, wraps the members in one.
+     */
+    protected synthesizeFromDescriptors(descriptors: any[], language: string, context?: string): { code: string; understood: number } {
+        let understood = 0;
+        const words = (name: string) => String(name).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[\s_\-]+/).filter(Boolean).map(w => w.toLowerCase());
+        const cases: Record<string, (name: string) => string> = {
+            camelcase: name => words(name).map((w, i) => i === 0 ? w : w[0].toUpperCase() + w.slice(1)).join(''),
+            pascalcase: name => words(name).map(w => w[0].toUpperCase() + w.slice(1)).join(''),
+            snake_case: name => words(name).join('_'),
+            'kebab-case': name => words(name).join('_')
+        };
+        let convention = language === 'python' ? 'snake_case' : 'camelcase';
+        for (const d of descriptors.filter(d => d.type === 'naming')) {
+            const wanted = String(d.convention || d.pattern || '').toLowerCase().replace(/\s+/g, '');
+            const key = wanted === 'snakecase' ? 'snake_case' : wanted === 'kebabcase' ? 'kebab-case' : wanted;
+            if (cases[key]) {
+                convention = key;
+                understood++;
+            }
+        }
+        const id = cases[convention];
+        const python = language === 'python';
+        const typed = language === 'typescript';
+        const field = (d: any) => id(d.property || d.field || d.name || 'value');
+        const members: string[] = [];
+        let className: string | undefined;
+
+        for (const d of descriptors) {
+            if (d.type === 'class') {
+                className = cases.pascalcase(d.name || d.pattern || 'Generated');
+                understood++;
+                continue;
+            }
+            if (d.type !== 'function' && d.type !== 'method') {
+                continue;
+            }
+            const f = field(d);
+            const kind = String(d.pattern || d.kind || '').toLowerCase();
+            const fn = (name: string, params: string, body: string, prefix = '') => python
+                ? `def ${id(name)}(${['self', params].filter(Boolean).join(', ')}):\n    ${body}`
+                : `${prefix}${id(name)}(${params}) {\n    ${body}\n}`;
+            let member: string | undefined;
+            switch (kind) {
+                case 'getter':
+                    member = fn(`get ${f}`, '', python ? `return self._${f}` : `return this._${f};`);
+                    break;
+                case 'setter':
+                    member = fn(`set ${f}`, typed ? `${f}: unknown` : f, python ? `self._${f} = ${f}` : `this._${f} = ${f};`);
+                    break;
+                case 'constructor':
+                case 'initializer':
+                    member = python ? `def __init__(self, ${f}):\n    self._${f} = ${f}` : `constructor(${f}) {\n    this._${f} = ${f};\n}`;
+                    break;
+                case 'async':
+                    member = fn(d.name || `load ${f}`, '', python ? `return await self._load_${f}()` : `return await this._load${cases.pascalcase(f)}();`, 'async ');
+                    if (python) { member = 'async ' + member; }
+                    break;
+                case 'validator':
+                case 'predicate':
+                    member = fn(`is valid ${f}`, f, python ? `return ${f} is not None` : `return ${f} !== undefined && ${f} !== null;`);
+                    break;
+                case 'factory':
+                    member = python ? `@classmethod\ndef ${id('create')}(cls, *args):\n    return cls(*args)` : `static ${id('create')}(...args) {\n    return new this(...args);\n}`;
+                    break;
+            }
+            if (member) {
+                members.push(member);
+                understood++;
+            }
+        }
+
+        if (members.length === 0 && !className) {
+            return { code: '', understood };
+        }
+        const wantsClass = className !== undefined || /\bclass\b/i.test(context || '');
+        if (!wantsClass) {
+            const standalone = members.map(m => python ? m.replace(/\(self(, )?/, '(') : (/^(async |static )?constructor|^static /.test(m) ? m : m.replace(/^(async )?/, '$1function ')));
+            return { code: standalone.join('\n\n'), understood };
+        }
+        const indent = (text: string) => text.split('\n').map(line => line ? '    ' + line : line).join('\n');
+        const name = className || 'Generated';
+        const body = members.length ? members.map(indent).join('\n\n') : indent(python ? 'pass' : '');
+        return { code: python ? `class ${name}:\n${body}` : `class ${name} {\n${body}\n}`, understood };
     }
 
     async identifyBestPractices(examples: any[]): Promise<{ practices: string[]; confidence: number }> {

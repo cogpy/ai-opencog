@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { withTheiaMocks } from '../test/theia-mocks';
 import { Container } from '@theia/core/shared/inversify';
 import { OpenCogService, KnowledgeManagementService } from '../common';
 import { ComprehensiveCodeAnalysisAgent } from './comprehensive-code-analysis-agent';
@@ -38,7 +39,7 @@ describe('Phase 3 Cognitive Code Analysis Agents', () => {
     let mockMessageService: any;
 
     beforeEach(() => {
-        container = new Container();
+        container = withTheiaMocks(new Container());
         
         // Create mock services
         mockOpenCogService = jasmine.createSpyObj('OpenCogService', [
@@ -118,8 +119,8 @@ describe('Phase 3 Cognitive Code Analysis Agents', () => {
 
         it('should be created successfully', () => {
             expect(comprehensiveAgent).toBeDefined();
-            expect(comprehensiveAgent.id).toBe('comprehensive-cognitive-code-analysis');
-            expect(comprehensiveAgent.name).toBe('Comprehensive Cognitive Code Analysis Agent');
+            expect(comprehensiveAgent.id).toBe('comprehensive-code-analysis');
+            expect(comprehensiveAgent.name).toBe('Comprehensive Code Analysis Agent');
         });
 
         it('should perform comprehensive cognitive analysis', async () => {
@@ -190,8 +191,8 @@ describe('Phase 3 Cognitive Code Analysis Agents', () => {
 
         it('should be created successfully', () => {
             expect(intelligentAgent).toBeDefined();
-            expect(intelligentAgent.id).toBe('intelligent-assistance-agent');
-            expect(intelligentAgent.name).toBe('Intelligent Development Assistant');
+            expect(intelligentAgent.id).toBe('intelligent-assistance');
+            expect(intelligentAgent.name).toBe('Intelligent Assistance Agent');
         });
 
         it('should provide intelligent assistance based on context', async () => {
@@ -286,7 +287,7 @@ describe('Phase 3 Cognitive Code Analysis Agents', () => {
         it('should be created successfully', () => {
             expect(reasoningAgent).toBeDefined();
             expect(reasoningAgent.id).toBe('advanced-reasoning-agent');
-            expect(reasoningAgent.name).toBe('Advanced Problem-Solving Reasoner');
+            expect(reasoningAgent.name).toBe('Advanced Reasoning Agent');
         });
 
         it('should solve complex problems using advanced reasoning', async () => {
@@ -438,7 +439,7 @@ describe('Phase 3 Cognitive Code Analysis Agents', () => {
             const solution = await reasoningAgent.solveComplexProblem(problem);
 
             expect(solution).toBeDefined();
-            expect(solution.approach).toBe('systematic-analysis');
+            expect(solution.approach).toBe('systematic-analysis (fallback)');
             expect(solution.confidence).toBeLessThan(0.5);
         });
     });

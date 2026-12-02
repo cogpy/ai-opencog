@@ -211,7 +211,7 @@ export class IntelligentRefactoringProvider {
 
             // Check for deep nesting
             const indentLevel = this.getIndentLevel(line);
-            if (indentLevel > 24) { // 6 levels of 4-space indentation
+            if (indentLevel >= 24) { // 6 levels of 4-space indentation
                 issues.push({
                     id: `deep-nesting-${i}`,
                     type: 'deep-nesting',

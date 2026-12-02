@@ -8,6 +8,7 @@
  * SPDX-License-Identifier: EPL-2.0
  */
 
+import { withTheiaMocks } from './theia-mocks';
 import { expect } from 'chai';
 import { Container } from '@theia/core/shared/inversify';
 import { CognitivePersonalization, UserPreferences } from '../common/cognitive-personalization';
@@ -20,14 +21,16 @@ class MockOpenCogService implements Partial<OpenCogService> {
     }
 
     async reason(query: any): Promise<any> {
+        // A ReasoningResult: what the engine found travels in metadata.
         return {
-            patterns: [
+            confidence: 0.8,
+            metadata: { patterns: [
                 {
                     description: 'Mock cognitive recommendation',
                     confidence: 0.8,
                     action: { type: 'mock_action' }
                 }
-            ]
+            ] }
         };
     }
 }
@@ -37,7 +40,7 @@ describe('CognitivePersonalization', () => {
     let container: Container;
 
     beforeEach(() => {
-        container = new Container();
+        container = withTheiaMocks(new Container());
         container.bind(OpenCogService).to(MockOpenCogService as any);
         container.bind(CognitivePersonalization).toSelf();
         

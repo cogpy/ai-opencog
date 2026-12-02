@@ -33,6 +33,6 @@ jobs:
       - name: Build
         run: npm run build
 
-      # Frontend binding audit, then the backend module loaded in a real container.
+      # Frontend binding audit, the backend module in a real container, then the spec suite.
       - name: Test
-        run: npm run test:built
+        run: npm test

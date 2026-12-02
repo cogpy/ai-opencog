@@ -340,6 +340,20 @@ export class RealTimeCodeAnalyzer implements Disposable {
             recommendations.push('Performance optimizations available. Review algorithmic complexity and inefficient patterns.');
         }
         
+        // One recommendation per kind of issue found, naming where it first occurs: a
+        // single deeply nested block deserves a mention without waiting for five more.
+        const firstOfKind = new Map<string, CodeQualityIssue>();
+        for (const issue of issues) {
+            if (issue.severity !== 'info' && !firstOfKind.has(issue.type)) {
+                firstOfKind.set(issue.type, issue);
+            }
+        }
+        for (const issue of firstOfKind.values()) {
+            const count = issues.filter(i => i.type === issue.type).length;
+            const fix = issue.suggestions?.[0]?.title;
+            recommendations.push(`${issue.message} (line ${issue.line}${count > 1 ? `, and ${count - 1} more` : ''})${fix ? `: ${fix}` : ''}`);
+        }
+
         // Issue-based recommendations
         const errorCount = issues.filter(i => i.severity === 'error').length;
         const warningCount = issues.filter(i => i.severity === 'warning').length;

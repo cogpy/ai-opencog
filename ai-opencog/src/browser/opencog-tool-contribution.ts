@@ -50,6 +50,11 @@ export class OpenCogToolContribution {
         }
     }
 
+    /** Remove every tool this contribution registered. */
+    unregisterTools(): void {
+        this.toolRegistry.unregisterAllTools('opencog');
+    }
+
     /**
      * Knowledge extraction composed from the services that exist: pattern
      * recognition over the content, and a search of the knowledge graphs.

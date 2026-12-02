@@ -48,6 +48,13 @@ import {
 import { ProductionConfigurationService } from '../common/production-configuration';
 import { FeedbackIntegration } from '../common/feedback-integration';
 import { CognitivePersonalization } from '../common/cognitive-personalization';
+import { PreferenceContribution } from '@theia/core/lib/browser/preferences/preference-contribution';
+import { PreferenceService } from '@theia/core/lib/browser/preferences/preference-service';
+import { DistributedReasoningServiceSymbol } from '../common/service-symbols';
+import { FrontendDistributedReasoningService } from './frontend-distributed-reasoning-service';
+import { AiOpenCogPreferenceSchema } from './ai-opencog-preferences';
+import { CognitiveStartupContribution } from './cognitive-startup-contribution';
+import { OpenCogToolContribution } from './opencog-tool-contribution';
 import { WidgetFactory } from '@theia/core/lib/browser/widget-manager';
 import { Agent } from '@theia/ai-core/lib/common/agent';
 import { AdvancedLearningService } from '../common/advanced-learning-service';
@@ -264,6 +271,24 @@ export default new ContainerModule(bind => {
     // Register production monitoring contributions
     bind(CommandContribution).toService(ProductionMonitoringContribution);
     bind(MenuContribution).toService(ProductionMonitoringContribution);
+
+    // Distributed reasoning: the backend exposes it; this is the frontend's way to reach it
+    bind(FrontendDistributedReasoningService).toSelf().inSingletonScope();
+    bind(DistributedReasoningServiceSymbol).toService(FrontendDistributedReasoningService);
+
+    // The OpenCog tools for language models
+    bind(OpenCogToolContribution).toSelf().inSingletonScope();
+
+    // Preferences that say which parts run, and the contribution that starts them.
+    // Each service is resolved only when its preference asks for it.
+    bind(PreferenceContribution).toConstantValue({ schema: AiOpenCogPreferenceSchema });
+    bind(CognitiveStartupContribution).toDynamicValue(ctx => new CognitiveStartupContribution({
+        editorIntegration: () => ctx.container.get(CognitiveEditorIntegration),
+        behaviorMonitor: () => ctx.container.get(UserBehaviorMonitorService),
+        sensorMotor: () => ctx.container.get(SensorMotorService),
+        tools: () => ctx.container.get(OpenCogToolContribution)
+    }, ctx.container.get(PreferenceService))).inSingletonScope();
+    bind(FrontendApplicationContribution).toService(CognitiveStartupContribution);
 
     // Bind the OpenCog chat agent the way Theia's own chat agents are bound
     bind(OpenCogChatAgent).toSelf().inSingletonScope();

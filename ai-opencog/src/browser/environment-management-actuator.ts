@@ -281,11 +281,13 @@ export class EnvironmentManagementActuator implements Actuator {
     }
 
     private async manageCache(parameters: any): Promise<ActuatorResult> {
-        const { action, cacheType, sizeLimit } = parameters;
+        // `action` is how this call was routed here ('manage-cache'), so the cache
+        // operation itself travels as `operation`.
+        const { operation, cacheType, sizeLimit } = parameters;
         const changes: any[] = [];
 
         try {
-            switch (action) {
+            switch (operation) {
                 case 'clear':
                     // Clear various caches - in browser environment, we can only suggest clearing
                     changes.push({ action: 'cache-clear-requested', type: cacheType || 'all' });
@@ -310,11 +312,11 @@ export class EnvironmentManagementActuator implements Actuator {
 
             return {
                 success: true,
-                message: `Cache management completed: ${action}`,
+                message: `Cache management completed: ${operation}`,
                 changes,
                 metadata: {
                     operation: 'manage-cache',
-                    action,
+                    action: operation,
                     cacheType,
                     changesApplied: changes.length
                 }

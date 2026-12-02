@@ -192,7 +192,8 @@ export class AtomSpaceService implements OpenCogService {
                 break;
         }
         
-        await this.addAtom(learningAtom);
+        // One LearningRecord atom per record: the one below, which carries the metadata.
+        void learningAtom;
         try {
             // Enhanced learning implementation with cognitive capabilities
             const learningAtom: Atom = {
@@ -290,10 +291,9 @@ export class AtomSpaceService implements OpenCogService {
             timestamp: Date.now()
         };
         
+        // learn() routes a behavioural record to updateBehaviorPatterns itself; calling it
+        // here as well counted every action twice.
         await this.learn(behaviorData);
-        
-        // Update behavior patterns
-        await this.updateBehaviorPatterns(userId, action, context);
     }
 
     async getUserBehaviorPatterns(userId: string): Promise<UserBehaviorPattern[]> {
@@ -350,8 +350,12 @@ export class AtomSpaceService implements OpenCogService {
             throw new Error(`Learning model ${modelId} not found`);
         }
         
-        // Add new training data
+        // Add new training data. What a model is trained on is learning data too, so it
+        // joins the history the statistics count.
         model.trainingData = [...(model.trainingData || []), ...trainingData];
+        for (const record of trainingData) {
+            this.learningHistory.push({ ...record, timestamp: record.timestamp || Date.now() });
+        }
         model.updatedAt = Date.now();
         model.version += 1;
         

@@ -51,16 +51,135 @@ export class PatternMatchingEngine {
      */
     async recognizePatterns(input: PatternInput): Promise<PatternResult[]> {
         const patterns: PatternResult[] = [];
+        const data = input ? input.data : undefined;
 
-        // Apply different pattern recognition algorithms
-        patterns.push(...await this.recognizeStructuralPatterns(input));
-        patterns.push(...await this.recognizeSequentialPatterns(input));
-        patterns.push(...await this.recognizeHierarchicalPatterns(input));
-        patterns.push(...await this.recognizeSemanticPatterns(input));
-        patterns.push(...await this.recognizeBehavioralPatterns(input));
+        // What the data is decides how it is read: source text, a run of numbers,
+        // or atoms. The atom algorithms below only ever see atoms.
+        if (typeof data === 'string') {
+            patterns.push(...this.recognizeCodePatterns(data, input.context));
+        } else if (Array.isArray(data) && data.length > 0 && data.every(value => typeof value === 'number')) {
+            patterns.push(...this.recognizeNumericSequencePatterns(data as number[]));
+        }
 
-        // Filter and rank patterns by significance
-        return this.filterAndRankPatterns(patterns);
+        const atoms: Atom[] = Array.isArray(data)
+            ? data.filter(item => item && typeof item === 'object' && typeof (item as Atom).type === 'string')
+            : [];
+        if (atoms.length > 0) {
+            const atomInput: PatternInput = { ...input, data: atoms };
+            patterns.push(...await this.recognizeStructuralPatterns(atomInput));
+            patterns.push(...await this.recognizeSequentialPatterns(atomInput));
+            patterns.push(...await this.recognizeHierarchicalPatterns(atomInput));
+            patterns.push(...await this.recognizeSemanticPatterns(atomInput));
+            patterns.push(...await this.recognizeBehavioralPatterns(atomInput));
+        }
+
+        const ranked = this.filterAndRankPatterns(patterns);
+        const max = input?.options?.maxResults;
+        return typeof max === 'number' && max > 0 ? ranked.slice(0, max) : ranked;
+    }
+
+    /**
+     * Constructs found in source text. Each kind is one pattern whose instances are
+     * the matches, with the line each starts on.
+     */
+    private recognizeCodePatterns(source: string, context?: any): PatternResult[] {
+        if (!source.trim()) {
+            return [];
+        }
+        const kinds: Array<{ name: string; regex: RegExp; label: (m: RegExpExecArray) => string }> = [
+            { name: 'async-function', regex: /\basync\s+function\s*\*?\s*([A-Za-z_$][\w$]*)?\s*\(|\basync\s*(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/g, label: m => m[1] || 'anonymous' },
+            { name: 'function-declaration', regex: /(?:^|[^\w$.])function\s*\*?\s+([A-Za-z_$][\w$]*)\s*\(/g, label: m => m[1] },
+            { name: 'arrow-function', regex: /(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*)?(?:async\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>/g, label: m => m[1] || 'anonymous' },
+            { name: 'class-declaration', regex: /\bclass\s+([A-Za-z_$][\w$]*)/g, label: m => m[1] },
+            { name: 'method-definition', regex: /^[ \t]*(?:(?:public|private|protected|static|async|readonly)\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[^{;]+)?\{/gm, label: m => m[1] },
+            { name: 'await-expression', regex: /\bawait\s+([A-Za-z_$][\w$.]*)/g, label: m => m[1] },
+            { name: 'import-statement', regex: /^[ \t]*import\s+[^;\n]*?from\s+['"]([^'"]+)['"]/gm, label: m => m[1] },
+            { name: 'try-catch', regex: /\btry\s*\{/g, label: () => 'try' },
+            { name: 'loop', regex: /\b(for|while)\s*\(/g, label: m => m[1] },
+            { name: 'conditional', regex: /\b(if|switch)\s*\(/g, label: m => m[1] }
+        ];
+        const keywords = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'constructor']);
+        const lineOf = (index: number) => source.slice(0, index).split('\n').length;
+        const results: PatternResult[] = [];
+
+        for (const kind of kinds) {
+            const instances: any[] = [];
+            kind.regex.lastIndex = 0;
+            let match: RegExpExecArray | null;
+            while ((match = kind.regex.exec(source)) !== null) {
+                const name = kind.label(match);
+                if (kind.name === 'method-definition' && keywords.has(name)) {
+                    continue;
+                }
+                instances.push({ name, line: lineOf(match.index + match[0].search(/\S/)), text: match[0].trim() });
+                if (match[0].length === 0) {
+                    kind.regex.lastIndex++;
+                }
+            }
+            if (instances.length === 0) {
+                continue;
+            }
+            results.push({
+                pattern: { type: 'code', name: kind.name, language: context?.language, frequency: instances.length },
+                // One clear match is good evidence; more of the same raises it, with diminishing returns.
+                confidence: Math.min(0.95, 0.6 + 0.1 * Math.log2(instances.length + 1)),
+                instances,
+                metadata: { patternType: 'code', construct: kind.name, instanceCount: instances.length }
+            });
+        }
+        return results;
+    }
+
+    /**
+     * Regularities in a run of numbers: a constant difference, a constant ratio,
+     * a second-order (quadratic) progression, Fibonacci-like growth, or monotonic order.
+     */
+    private recognizeNumericSequencePatterns(values: number[]): PatternResult[] {
+        const results: PatternResult[] = [];
+        if (values.length < 3) {
+            return results;
+        }
+        const close = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+        const differences = values.slice(1).map((value, i) => value - values[i]);
+        const add = (type: string, details: Record<string, any>, confidence: number) => results.push({
+            pattern: { type, ...details, length: values.length },
+            confidence,
+            instances: values,
+            metadata: { patternType: 'sequence', sequenceType: type }
+        });
+        // Longer runs that keep the rule are stronger evidence than three points.
+        const strength = Math.min(0.99, 0.7 + 0.05 * (values.length - 3));
+
+        if (differences.every(d => close(d, differences[0]))) {
+            if (close(differences[0], 0)) {
+                add('constant-sequence', { value: values[0] }, strength);
+            } else {
+                add('arithmetic-sequence', { commonDifference: differences[0], next: values[values.length - 1] + differences[0] }, strength);
+            }
+            return results;
+        }
+        if (values.every(v => v !== 0)) {
+            const ratios = values.slice(1).map((value, i) => value / values[i]);
+            if (ratios.every(r => close(r, ratios[0]))) {
+                add('geometric-sequence', { commonRatio: ratios[0], next: values[values.length - 1] * ratios[0] }, strength);
+                return results;
+            }
+        }
+        if (values.length >= 4) {
+            const second = differences.slice(1).map((d, i) => d - differences[i]);
+            if (second.every(d => close(d, second[0]))) {
+                add('quadratic-sequence', { secondDifference: second[0] }, strength - 0.05);
+            }
+            if (values.slice(2).every((value, i) => close(value, values[i] + values[i + 1]))) {
+                add('fibonacci-sequence', { next: values[values.length - 1] + values[values.length - 2] }, strength);
+            }
+        }
+        if (differences.every(d => d > 0)) {
+            add('increasing-sequence', {}, 0.5);
+        } else if (differences.every(d => d < 0)) {
+            add('decreasing-sequence', {}, 0.5);
+        }
+        return results;
     }
 
     /**

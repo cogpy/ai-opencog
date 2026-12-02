@@ -14,17 +14,18 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { withTheiaMocks } from './theia-mocks';
 import { expect } from 'chai';
 import { Container } from '@theia/core/shared/inversify';
 import { ILogger, LogLevel } from '@theia/core/lib/common/logger';
-import { ProductionOptimizationServiceImpl } from '../../node/production-optimization-service-impl';
+import { ProductionOptimizationServiceImpl } from '../node/production-optimization-service-impl';
 import { 
     ProductionOptimizationService, 
     ProductionMetrics, 
     SystemHealth, 
     AlertConfig,
     OptimizationResult 
-} from '../production-optimization-types';
+} from '../common/production-optimization-types';
 
 describe('Production Optimization Service Tests', () => {
     let container: Container;
@@ -32,7 +33,7 @@ describe('Production Optimization Service Tests', () => {
     let mockLogger: ILogger;
 
     beforeEach(() => {
-        container = new Container();
+        container = withTheiaMocks(new Container());
         
         // Mock logger
         mockLogger = {
@@ -56,9 +57,9 @@ describe('Production Optimization Service Tests', () => {
         } as ILogger;
 
         container.bind(ILogger).toConstantValue(mockLogger);
-        container.bind(ProductionOptimizationService).to(ProductionOptimizationServiceImpl).inSingletonScope();
+        container.bind(ProductionOptimizationServiceImpl).toSelf().inSingletonScope();
         
-        productionService = container.get(ProductionOptimizationService);
+        productionService = container.get(ProductionOptimizationServiceImpl);
     });
 
     describe('Metrics Collection', () => {

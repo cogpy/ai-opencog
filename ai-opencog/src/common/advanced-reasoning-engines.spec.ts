@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { withTheiaMocks } from '../test/theia-mocks';
 import { expect } from 'chai';
 import { Container } from '@theia/core/shared/inversify';
 import { PLNReasoningEngine } from '../node/reasoning-engines/pln-reasoning-engine';
@@ -27,7 +28,7 @@ describe('Advanced Reasoning Engines', () => {
     let codeAnalysisEngine: CodeAnalysisReasoningEngine;
 
     beforeEach(() => {
-        const container = new Container();
+        const container = withTheiaMocks(new Container());
         container.bind(PLNReasoningEngine).toSelf().inSingletonScope();
         container.bind(PatternMatchingEngine).toSelf().inSingletonScope();
         container.bind(CodeAnalysisReasoningEngine).toSelf().inSingletonScope();
@@ -198,7 +199,7 @@ describe('Advanced Reasoning Engines', () => {
             const result = await patternEngine.reason(query);
 
             expect(result.confidence).to.be.greaterThan(0);
-            expect(result.explanation).to.include('pattern matching');
+            expect(result.explanation).to.match(/pattern matching/i);
             expect(result.metadata).to.have.property('reasoningType', 'pattern-matching');
         });
 
@@ -324,6 +325,8 @@ describe('Advanced Reasoning Engines', () => {
                         { type: 'ConceptNode', name: 'needs-refactoring' }
                     ]
                 },
+                // The rule only yields a conclusion once its antecedent is asserted.
+                { type: 'ConceptNode', name: 'complex-function', truthValue: { strength: 0.95, confidence: 0.9 } },
                 {
                     type: 'FunctionNode',
                     name: 'veryComplexFunction',

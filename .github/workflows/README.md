@@ -12,7 +12,7 @@
 cd ai-opencog
 npm ci --ignore-scripts   # real @theia/* 1.64.1 typings; native postinstalls are not needed
 npm run build             # tsc -p tsconfig.build.lenient.json, errors are fatal
-npm test                  # builds, then runs both tests
+npm test                  # the two wiring tests, then the spec suite (mocha)
 ```
 
 - `tests/frontend-bindings.test.js` reads the frontend module's sources and fails when a bound
@@ -20,7 +20,11 @@ npm test                  # builds, then runs both tests
   (`Agent`, `WidgetFactory`, `CommandContribution`, ...) is rebuilt with `Symbol.for()`. Theia's
   identifiers are unique symbols; a look-alike key is a binding the framework never reads.
 - `tests/backend-container.test.js` loads the built backend module into an inversify container,
-  resolves every service it binds and round-trips an atom through the AtomSpace.
+  resolves every service it binds and round-trips an atom thr- `npm run test:specs` runs every `src/**/*.spec.ts` under Mocha (301 tests). The specs load
+  the real Theia browser modules in a simulated DOM (`tests/setup/dom.js`); `src/test/theia-mocks.ts`
+  supplies stand-ins for the Theia services, bound under the identifiers the classes inject.
+
+ough the AtomSpace.
 
 ## Why there is no "auto-fix" workflow any more
 
@@ -33,7 +37,9 @@ and both workflows are removed; the compiler and the real typings are the check 
 
 ## Not covered yet
 
-- The `*.spec.ts` files are excluded from the build: no test runner (mocha/chai types) is set
-  up for them.
-- The frontend module is audited statically but never loaded in a browser by CI.
+- The frontend is exercised class by class in a simulated DOM, but no Theia application is
+  started and no real browser is driven by CI.
 - `npm run lint` runs but is not a gate (about 1,100 findings, mostly `no-explicit-any`).
+- `tests/validate-resource-requirements.js`, `validate-advanced-learning.js` and
+  `validate-production-optimization.js` look for documents and paths that are not in this
+  repository. They are not part of CI.

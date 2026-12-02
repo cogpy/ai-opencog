@@ -60,7 +60,7 @@
     "lint:fix": "eslint src/**/*.ts --fix",
     "type-check": "tsc -p tsconfig.build.lenient.json --noEmit --pretty",
     "autofix": "npm run lint:fix && npm run type-check",
-    "test": "npm run test:built",
+    "test": "npm run test:built && npm run test:specs",
     "package": "npm pack",
     "prepack": "npm run build",
     "validate:phase6": "node tests/phase6-validation.js",
@@ -81,14 +81,23 @@
     "version": "npm run build && git add -A",
     "postversion": "git push && git push --tags",
     "pretest": "npm run build",
-    "test:built": "node tests/frontend-bindings.test.js && node tests/backend-container.test.js"
+    "test:built": "node tests/frontend-bindings.test.js && node tests/backend-container.test.js",
+    "test:specs": "mocha"
   },
   "devDependencies": {
+    "@types/chai": "^4.3.20",
+    "@types/mocha": "^10.0.10",
     "@types/node": "^18.19.127",
+    "@types/sinon": "^17.0.4",
     "@typescript-eslint/eslint-plugin": "^6.0.0",
     "@typescript-eslint/parser": "^6.0.0",
+    "chai": "^4.5.0",
     "eslint": "^8.0.0",
     "inversify": "^6.0.0",
+    "jsdom": "^22.1.0",
+    "mocha": "^10.8.2",
+    "sinon": "^17.0.1",
+    "ts-node": "^10.9.2",
     "typescript": "~5.0.4"
   },
   "peerDependencies": {

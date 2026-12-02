@@ -67,12 +67,22 @@ export class ProductionOptimizationServiceImpl implements ProductionOptimization
 
     async getMetrics(): Promise<ProductionMetrics> {
         const metrics = await this.collectMetrics();
+        // A sample taken on request is a sample: it joins the history exports read.
+        this.metricsHistory.push(metrics);
         this.onMetricsCollectedEmitter.fire(metrics);
         return metrics;
     }
 
+    private lastHealthStatus: string | undefined;
+
     async getHealth(): Promise<SystemHealth> {
-        return this.performHealthCheck();
+        const health = await this.performHealthCheck();
+        // Listeners hear of the first reading and of every change of status after it.
+        if (health.status !== this.lastHealthStatus) {
+            this.lastHealthStatus = health.status;
+            this.onHealthChangedEmitter.fire(health);
+        }
+        return health;
     }
 
     async getStats(): Promise<ProductionStats> {
@@ -159,6 +169,13 @@ export class ProductionOptimizationServiceImpl implements ProductionOptimization
     async configureAlerts(alerts: AlertConfig[]): Promise<void> {
         this.alertConfigs = alerts;
         this.logger.info(`Configured ${alerts.length} alert rules`);
+        // A rule is checked against the system as it is now, not only at the next
+        // monitoring tick: a threshold already crossed should not wait to be reported.
+        try {
+            await this.checkAlerts(await this.collectMetrics());
+        } catch (error) {
+            this.logger.error('Error checking newly configured alerts:', error);
+        }
     }
 
     async getCacheMetrics(): Promise<CacheMetrics> {
@@ -247,7 +264,9 @@ export class ProductionOptimizationServiceImpl implements ProductionOptimization
         return {
             type: 'memory',
             optimization: 'Memory cleanup and garbage collection',
-            improvement: (memorySaved / beforeMemory.heapUsed) * 100,
+            // What was reclaimed, as a share of the heap before; never negative. Without
+            // --expose-gc nothing can be forced, and the heap may simply have grown meanwhile.
+            improvement: Math.max(0, (memorySaved / beforeMemory.heapUsed) * 100),
             resourceSavings: {
                 heapMemory: memorySaved,
                 cacheEntries: this.cache.size
@@ -386,7 +405,7 @@ export class ProductionOptimizationServiceImpl implements ProductionOptimization
         return {
             type: 'cache',
             optimization: 'Cache cleanup and optimization',
-            improvement: ((beforeSize - afterSize) / beforeSize) * 100,
+            improvement: beforeSize > 0 ? ((beforeSize - afterSize) / beforeSize) * 100 : 0,
             resourceSavings: {
                 cacheEntries: beforeSize - afterSize,
                 memoryMB: this.calculateCacheSize()
@@ -483,8 +502,7 @@ export class ProductionOptimizationServiceImpl implements ProductionOptimization
     }
 
     private convertToCsv(metrics: ProductionMetrics[]): string {
-        if (metrics.length === 0) return '';
-
+        // The header row is written even with no samples: an empty export is still a CSV.
         const headers = [
             'timestamp', 'cpuUsage', 'memoryUsage', 'memoryPercent', 'responseTime',
             'throughput', 'errorRate', 'activeConnections', 'queueDepth', 'cacheHitRate'

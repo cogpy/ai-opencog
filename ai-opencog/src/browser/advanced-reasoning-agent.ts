@@ -709,7 +709,8 @@ export class AdvancedReasoningAgent implements Agent {
     private generateFallbackSolution(problem: ProblemContext): ReasoningSolution {
         return {
             id: `fallback_${Date.now()}`,
-            approach: 'systematic-analysis',
+            // Named as what it is: a caller must be able to tell this from a reasoned answer.
+            approach: 'systematic-analysis (fallback)',
             reasoning: {
                 type: 'deductive',
                 steps: [{

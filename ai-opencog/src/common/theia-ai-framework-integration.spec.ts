@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { withTheiaMocks } from '../test/theia-mocks';
 import { expect } from 'chai';
 import { Container } from '@theia/core/shared/inversify';
 import { AgentService, AgentServiceImpl } from '@theia/ai-core';
@@ -34,7 +35,7 @@ describe('Theia AI Framework Integration Analysis', () => {
     let promptService: PromptService;
 
     beforeEach(() => {
-        container = new Container();
+        container = withTheiaMocks(new Container());
         container.bind(AgentService).to(AgentServiceImpl).inSingletonScope();
         container.bind(PromptService).to(PromptServiceImpl).inSingletonScope();
         

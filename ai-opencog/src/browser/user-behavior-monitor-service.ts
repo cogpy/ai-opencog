@@ -160,38 +160,25 @@ export class UserBehaviorMonitorService implements Disposable {
     }
 
     private setupCommandMonitoring(): void {
-        // Intercept command execution
-        const originalExecute = this.commandRegistry.executeCommand.bind(this.commandRegistry);
-        this.commandRegistry.executeCommand = async (command: string, ...args: any[]) => {
-            const startTime = Date.now();
-            this.commandStartTimes.set(command, startTime);
-            
-            try {
-                const result = await originalExecute(command, ...args);
-                const duration = Date.now() - startTime;
-                
+        // Theia announces every command before and after it runs. Listening is enough:
+        // replacing CommandRegistry.executeCommand would change command execution for
+        // the whole application and could not be undone on dispose.
+        this.disposables.push(
+            this.commandRegistry.onWillExecuteCommand(event => {
+                this.commandStartTimes.set(event.commandId, Date.now());
+            })
+        );
+        this.disposables.push(
+            this.commandRegistry.onDidExecuteCommand(event => {
+                const startTime = this.commandStartTimes.get(event.commandId);
+                this.commandStartTimes.delete(event.commandId);
                 this.emitBehaviorEvent('command-execute', 'command', {
-                    command,
-                    args: args.length,
+                    command: event.commandId,
+                    args: event.args.length,
                     success: true
-                }, duration, true);
-                
-                return result;
-            } catch (error) {
-                const duration = Date.now() - startTime;
-                
-                this.emitBehaviorEvent('command-execute', 'command', {
-                    command,
-                    args: args.length,
-                    error: error instanceof Error ? error.message : 'Unknown error',
-                    success: false
-                }, duration, false);
-                
-                throw error;
-            } finally {
-                this.commandStartTimes.delete(command);
-            }
-        };
+                }, startTime === undefined ? undefined : Date.now() - startTime, true);
+            })
+        );
     }
 
     private setupFileSystemMonitoring(): void {

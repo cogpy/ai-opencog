@@ -393,9 +393,12 @@ export class SystemIntegrationService {
     private calculateSystemHealth(resourceMetrics: ResourceMetrics, cacheHitRate: number): number {
         const memoryHealth = Math.max(0, 1 - (resourceMetrics.memoryUsage.total / (500 * 1024 * 1024))); // 500MB max (success metric)
         const cpuHealth = Math.max(0, 1 - (resourceMetrics.utilization.cpuUsage / 10)); // 10% max (success metric)
-        const cacheHealth = cacheHitRate;
-        
-        return (memoryHealth + cpuHealth + cacheHealth) / 3;
+        // A cache nothing has been read from yet has no hit rate to judge: an idle
+        // system is not an unhealthy one, so it is left out of the average.
+        if (this.cognitiveCache.getStats().size === 0) {
+            return (memoryHealth + cpuHealth) / 2;
+        }
+        return (memoryHealth + cpuHealth + cacheHitRate) / 3;
     }
 
     private calculatePerformanceScore(resourceMetrics: ResourceMetrics, cacheStats: any): number {

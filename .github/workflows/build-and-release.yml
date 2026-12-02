@@ -90,8 +90,7 @@ jobs:
       - name: Test package
         run: |
           cd ai-opencog
-          node tests/frontend-bindings.test.js
-          node tests/backend-container.test.js
+          npm test
 
       - name: Prepare package for release
         run: |
@@ -257,4 +256,4 @@ jobs:
         run: npm run build
 
       - name: Test
-        run: npm run test:built
+        run: npm test

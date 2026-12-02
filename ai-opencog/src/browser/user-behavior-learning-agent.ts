@@ -294,6 +294,20 @@ Provide specific, actionable recommendations tailored to this user's behavior pa
     }
 
     /**
+     * Record one interaction given as a single record. Other agents (the chat agent,
+     * the integration workflows) describe an interaction this way; it is the same
+     * thing as trackUserBehavior.
+     */
+    async trackUserInteraction(userId: string, interaction: {
+        action: string;
+        context?: Record<string, any>;
+        duration?: number;
+        success?: boolean;
+    }): Promise<void> {
+        await this.trackUserBehavior(userId, interaction.action, interaction.context || {}, interaction.duration, interaction.success);
+    }
+
+    /**
      * Provide feedback on AI assistance based on user behavior
      */
     async provideBehavioralFeedback(
@@ -348,35 +362,11 @@ Provide specific, actionable recommendations tailored to this user's behavior pa
         await this.openCogService.learn(learningData);
     }
 
-    private async updateBehaviorAnalytics(userId: string, behavior: UserBehavior): Promise<void> {
-        const existingAnalytics = this.behaviorAnalytics.get(userId) || {
-            totalActions: 0,
-            sessionDuration: 0,
-            mostFrequentActions: [],
-            errorRate: 0,
-            productivityScore: 0.5,
-            learningVelocity: 0
-        };
-
-        existingAnalytics.totalActions++;
-        
-        // Update session duration
-        const sessionStart = this.sessionStartTime;
-        existingAnalytics.sessionDuration = Date.now() - sessionStart;
-
-        // Update error rate
-        if (behavior.success === false) {
-            const errorCount = existingAnalytics.totalActions * existingAnalytics.errorRate + 1;
-            existingAnalytics.errorRate = errorCount / existingAnalytics.totalActions;
-        }
-
-        // Update productivity score based on duration and success
-        if (behavior.duration && behavior.success !== false) {
-            const efficiency = behavior.duration > 0 ? 1 / behavior.duration * 1000 : 1;
-            existingAnalytics.productivityScore = (existingAnalytics.productivityScore + efficiency) / 2;
-        }
-
-        this.behaviorAnalytics.set(userId, existingAnalytics);
+    private async updateBehaviorAnalytics(userId: string, _behavior: UserBehavior): Promise<void> {
+        // Recomputed from the recorded behaviours every time. The running update this
+        // replaces never filled in the most frequent actions, and drifted on the error
+        // rate (it re-derived the error count from a rate over a total already moved on).
+        this.behaviorAnalytics.set(userId, this.calculateAnalytics(this.userSessions.get(userId) || []));
     }
 
     private async predictNextUserAction(userId: string, context: Record<string, any>): Promise<void> {
@@ -515,7 +505,9 @@ Provide specific, actionable recommendations tailored to this user's behavior pa
 
     private calculateAnalytics(behaviors: UserBehavior[]): BehaviorAnalytics {
         const totalActions = behaviors.length;
-        const sessionDuration = totalActions > 0 ? (Date.now() - this.sessionStartTime) : 0;
+        // The time the recorded actions themselves took is a floor on the session's length.
+        const timeInActions = behaviors.reduce((sum, b) => sum + (b.duration || 0), 0);
+        const sessionDuration = totalActions > 0 ? Math.max(Date.now() - this.sessionStartTime, timeInActions) : 0;
         
         // Calculate most frequent actions
         const actionCounts = new Map<string, number>();
