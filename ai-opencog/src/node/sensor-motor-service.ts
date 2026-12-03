@@ -18,6 +18,7 @@ import { injectable, inject } from '@theia/core/shared/inversify';
 import { OpenCogService } from '../common/opencog-service';
 import { SensorMotorProtocol } from '../common/sensor-motor-protocol';
 import { Atom, ReasoningQuery } from '../common/opencog-types';
+import { telemetry } from '../common/telemetry';
 
 /**
  * Backend sensor-motor service that processes cognitive requests and manages
@@ -160,7 +161,8 @@ export class BackendSensorMotorService {
                 queueLength: this.processingQueue.length,
                 performance: {
                     memory: process.memoryUsage().heapUsed / 1024 / 1024, // MB
-                    responseTime: Date.now() - (Date.now() - 1000) // Simple mock response time
+                    // Mean latency of the cognitive operations of the last minute; 0 when there were none.
+                    responseTime: telemetry.recentOperations().averageLatency
                 }
             }
         };
@@ -250,24 +252,27 @@ export class BackendSensorMotorService {
      * Perform learning
      */
     private async performLearning(request: SensorMotorProtocol.CognitiveProcessingRequest): Promise<any> {
-        // Add new learning data to atomspace
+        // What was learnt is measured: the AtomSpace before and after, and the patterns found in the new atoms.
+        const sizeBefore = await this.opencog.getAtomSpaceSize();
         await this.addAtoms(request.inputAtoms);
-        
-        // Simulate learning process
+        const sizeAfter = await this.opencog.getAtomSpaceSize();
+        const patterns = await this.opencog.recognizePatterns({ data: request.inputAtoms, scope: 'local' });
         const learningResults = {
-            patternsLearned: Math.floor(Math.random() * 5) + 1,
-            confidenceImprovement: Math.random() * 0.3 + 0.1,
-            newConnections: Math.floor(Math.random() * 10) + 5
+            patternsLearned: patterns.length,
+            // Mean confidence of the patterns found in this batch; 0 when it held none.
+            confidenceImprovement: patterns.length ? patterns.reduce((sum, p) => sum + p.confidence, 0) / patterns.length : 0,
+            newConnections: request.inputAtoms.filter(atom => (atom.outgoing?.length ?? 0) > 0).length,
+            atomsAdded: sizeAfter - sizeBefore
         };
         
         return {
             conclusion: [learningResults],
-            confidence: 0.75,
-            explanation: 'Learning process completed with new patterns integrated',
+            confidence: learningResults.confidenceImprovement,
+            explanation: `Added ${learningResults.atomsAdded} atoms and found ${learningResults.patternsLearned} patterns among them`,
             reasoning: [
-                'Integrated new data into existing knowledge base',
-                `Learned ${learningResults.patternsLearned} new patterns`,
-                `Improved confidence by ${(learningResults.confidenceImprovement * 100).toFixed(1)}%`
+                `Integrated ${learningResults.atomsAdded} new atoms into the AtomSpace`,
+                `Found ${learningResults.patternsLearned} patterns in this batch`,
+                `Mean pattern confidence ${(learningResults.confidenceImprovement * 100).toFixed(1)}%`
             ],
             metadata: {
                 learningType: 'incremental',

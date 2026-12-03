@@ -575,16 +575,31 @@ export class MultiModalProcessingService {
         }
     }
 
+    /**
+     * Attention over a tensor's values.
+     *
+     * `attention: 'softmax'` (the default) returns the attention distribution itself:
+     * softmax of the values, at `temperature` (default 1), summing to 1. That is what a
+     * caller means by "the attention weights". `attention: 'weighted'` returns the
+     * values scaled by those weights.
+     */
     private async applyAttention(tensor: TensorData, parameters?: Record<string, any>): Promise<Float32Array> {
         const data = Array.isArray(tensor.data) ? tensor.data : Array.from(tensor.data);
-        
-        // Simple attention mechanism using softmax
-        const exp = data.map(val => Math.exp(val));
+        if (data.length === 0) {
+            return new Float32Array(0);
+        }
+        const temperature = typeof parameters?.temperature === 'number' && parameters.temperature > 0 ? parameters.temperature : 1;
+
+        // Subtract the maximum before exponentiating: same result, no overflow.
+        const max = Math.max(...data);
+        const exp = data.map(val => Math.exp((val - max) / temperature));
         const sum = exp.reduce((acc, val) => acc + val, 0);
         const attention = exp.map(val => val / sum);
-        
-        // Apply attention weights
-        return new Float32Array(data.map((val, i) => val * attention[i]));
+
+        if (parameters?.attention === 'weighted') {
+            return new Float32Array(data.map((val, i) => val * attention[i]));
+        }
+        return new Float32Array(attention);
     }
 
     private async recognizePatternsInModality(

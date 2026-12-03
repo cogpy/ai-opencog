@@ -27,7 +27,6 @@ import {
     UnsupervisedLearningService,
     ReinforcementLearningService,
     ProductionOptimizationService,
-    ProductionConfigurationService,
     ProductionDeploymentService,
     ProductionMonitoringService,
     CommunityEnhancementService,
@@ -44,13 +43,20 @@ import {
     ProductionConfigurationServiceSymbol,
     ProductionDeploymentServiceSymbol,
     ProductionMonitoringServiceSymbol,
-    CommunityEnhancementServiceSymbol,
-    WidgetFactorySymbol,
-    FrontendApplicationContributionSymbol,
-    CommandContributionSymbol,
-    MenuContributionSymbol,
-    ChatAgentSymbol
+    CommunityEnhancementServiceSymbol
 } from '../common';
+import { ProductionConfigurationService } from '../common/production-configuration';
+import { FeedbackIntegration } from '../common/feedback-integration';
+import { CognitivePersonalization } from '../common/cognitive-personalization';
+import { PreferenceContribution } from '@theia/core/lib/browser/preferences/preference-contribution';
+import { PreferenceService } from '@theia/core/lib/browser/preferences/preference-service';
+import { DistributedReasoningServiceSymbol } from '../common/service-symbols';
+import { FrontendDistributedReasoningService } from './frontend-distributed-reasoning-service';
+import { AiOpenCogPreferenceSchema } from './ai-opencog-preferences';
+import { CognitiveStartupContribution } from './cognitive-startup-contribution';
+import { OpenCogToolContribution } from './opencog-tool-contribution';
+import { WidgetFactory } from '@theia/core/lib/browser/widget-manager';
+import { Agent } from '@theia/ai-core/lib/common/agent';
 import { AdvancedLearningService } from '../common/advanced-learning-service';
 import { FrontendOpenCogService } from './frontend-opencog-service';
 import { FrontendKnowledgeManagementService } from './frontend-knowledge-management-service';
@@ -128,16 +134,25 @@ export default new ContainerModule(bind => {
     bind(KnowledgeManagementServiceSymbol).to(FrontendKnowledgeManagementService).inSingletonScope();
     
     // Bind the frontend Advanced Learning service
-    bind(AdvancedLearningServiceSymbol).to(FrontendAdvancedLearningService).inSingletonScope();
+    bind(FrontendAdvancedLearningService).toSelf().inSingletonScope();
+    bind(AdvancedLearningServiceSymbol).toService(FrontendAdvancedLearningService);
     
     // Phase 5: Bind the frontend Production Optimization service
     bind(ProductionOptimizationServiceSymbol).to(FrontendProductionOptimizationService).inSingletonScope();
     
     // Phase 6: Bind Production Deployment Services
-    bind(ProductionConfigurationServiceSymbol).to(FrontendProductionConfigurationService).inSingletonScope();
-    bind(ProductionDeploymentServiceSymbol).toSelf().inSingletonScope();
-    bind(ProductionMonitoringServiceSymbol).toSelf().inSingletonScope();
-    bind(CommunityEnhancementServiceSymbol).to(FrontendCommunityEnhancementService).inSingletonScope();
+    // The common production classes inject each other by class, so each is bound
+    // by class and its symbol is an alias of the same singleton.
+    bind(ProductionConfigurationService).to(FrontendProductionConfigurationService).inSingletonScope();
+    bind(ProductionConfigurationServiceSymbol).toService(ProductionConfigurationService);
+    bind(ProductionDeploymentService).toSelf().inSingletonScope();
+    bind(ProductionDeploymentServiceSymbol).toService(ProductionDeploymentService);
+    bind(ProductionMonitoringService).toSelf().inSingletonScope();
+    bind(ProductionMonitoringServiceSymbol).toService(ProductionMonitoringService);
+    bind(CognitivePersonalization).toSelf().inSingletonScope();
+    bind(FeedbackIntegration).toSelf().inSingletonScope();
+    bind(CommunityEnhancementService).to(FrontendCommunityEnhancementService).inSingletonScope();
+    bind(CommunityEnhancementServiceSymbol).toService(CommunityEnhancementService);
     
     // Phase 3: Bind frontend reasoning services
     bind(DeductiveReasoningServiceSymbol).to(FrontendDeductiveReasoningService).inSingletonScope();
@@ -169,24 +184,24 @@ export default new ContainerModule(bind => {
     bind(SpecializedProblemSolvingAgent).toSelf().inSingletonScope();
     
     // Bind user behavior monitoring service
-    bind(UserBehaviorMonitorService).to(UserBehaviorMonitorService).inSingletonScope();
+    bind(UserBehaviorMonitorService).toSelf().inSingletonScope();
     
     // Bind editor integration
     bind(CognitiveEditorIntegration).toSelf().inSingletonScope();
     
     // Register the agents with the agent service
-    bind(Symbol.for('Agent')).to(CodeAnalysisAgent).inSingletonScope();
-    bind(Symbol.for('Agent')).to(LearningAdaptationAgent).inSingletonScope();
-    bind(Symbol.for('Agent')).to(PatternRecognitionAgent).inSingletonScope();
-    bind(Symbol.for('Agent')).to(LearningAgent).inSingletonScope();
+    bind(Agent).toService(CodeAnalysisAgent);
+    bind(Agent).toService(LearningAdaptationAgent);
+    bind(Agent).toService(PatternRecognitionAgent);
+    bind(Agent).toService(LearningAgent);
     
     // Register Phase 3 agents with the agent service
-    bind(Symbol.for('Agent')).to(ComprehensiveCodeAnalysisAgent).inSingletonScope();
-    bind(Symbol.for('Agent')).to(IntelligentAssistanceAgent).inSingletonScope();
-    bind(Symbol.for('Agent')).to(AdvancedReasoningAgent).inSingletonScope();
-    bind(Symbol.for('Agent')).to(AdvancedLearningAgent).inSingletonScope();
-    bind(Symbol.for('Agent')).to(UserBehaviorLearningAgent).inSingletonScope();
-    bind(Symbol.for('Agent')).to(SpecializedProblemSolvingAgent).inSingletonScope();
+    bind(Agent).toService(ComprehensiveCodeAnalysisAgent);
+    bind(Agent).toService(IntelligentAssistanceAgent);
+    bind(Agent).toService(AdvancedReasoningAgent);
+    bind(Agent).toService(AdvancedLearningAgent);
+    bind(Agent).toService(UserBehaviorLearningAgent);
+    bind(Agent).toService(SpecializedProblemSolvingAgent);
 
     // Phase 4: Bind sensor-motor system components
     bind(CodeChangeSensor).toSelf().inSingletonScope();
@@ -209,33 +224,33 @@ export default new ContainerModule(bind => {
     // Phase 5: Production Monitoring Widget
     bind(ProductionMonitoringWidget).toSelf();
 
-    // Bind widget factories - using symbols to avoid TS2693 Type vs Value errors
-    bind(WidgetFactorySymbol).toDynamicValue((ctx: any) => ({
+    // Bind widget factories under Theia's own WidgetFactory identifier
+    bind(WidgetFactory).toDynamicValue(ctx => ({
         id: CodeIntelligenceWidget.ID,
         createWidget: () => ctx.container.get(CodeIntelligenceWidget)
     })).inSingletonScope();
 
-    bind(WidgetFactorySymbol).toDynamicValue((ctx: any) => ({
+    bind(WidgetFactory).toDynamicValue(ctx => ({
         id: LearningProgressWidget.ID,
         createWidget: () => ctx.container.get(LearningProgressWidget)
     })).inSingletonScope();
 
-    bind(WidgetFactorySymbol).toDynamicValue((ctx: any) => ({
+    bind(WidgetFactory).toDynamicValue(ctx => ({
         id: KnowledgeExplorerWidget.ID,
         createWidget: () => ctx.container.get(KnowledgeExplorerWidget)
     })).inSingletonScope();
 
-    bind(WidgetFactorySymbol).toDynamicValue((ctx: any) => ({
+    bind(WidgetFactory).toDynamicValue(ctx => ({
         id: CognitiveAssistantWidget.ID,
         createWidget: () => ctx.container.get(CognitiveAssistantWidget)
     })).inSingletonScope();
 
-    bind(WidgetFactorySymbol).toDynamicValue((ctx: any) => ({
+    bind(WidgetFactory).toDynamicValue(ctx => ({
         id: MultiModalCognitiveWidget.ID,
         createWidget: () => ctx.container.get(MultiModalCognitiveWidget)
     })).inSingletonScope();
 
-    bind(WidgetFactorySymbol).toDynamicValue((ctx: any) => ({
+    bind(WidgetFactory).toDynamicValue(ctx => ({
         id: ProductionMonitoringWidget.ID,
         createWidget: () => ctx.container.get(ProductionMonitoringWidget)
     })).inSingletonScope();
@@ -248,16 +263,35 @@ export default new ContainerModule(bind => {
     bind(MultiModalCognitiveContribution).toSelf().inSingletonScope();
     bind(ProductionMonitoringContribution).toSelf().inSingletonScope();
 
-    // Register contributions - using symbols to avoid TS2693 Type vs Value errors
-    bind(FrontendApplicationContributionSymbol).toService(CognitiveWidgetsContribution);
-    bind(CommandContributionSymbol).toService(CognitiveWidgetsContribution);
-    bind(MenuContributionSymbol).toService(CognitiveWidgetsContribution);
+    // Register contributions under Theia's own contribution identifiers
+    bind(FrontendApplicationContribution).toService(CognitiveWidgetsContribution);
+    bind(CommandContribution).toService(CognitiveWidgetsContribution);
+    bind(MenuContribution).toService(CognitiveWidgetsContribution);
 
     // Register production monitoring contributions
-    bind(CommandContributionSymbol).toService(ProductionMonitoringContribution);
-    bind(MenuContributionSymbol).toService(ProductionMonitoringContribution);
+    bind(CommandContribution).toService(ProductionMonitoringContribution);
+    bind(MenuContribution).toService(ProductionMonitoringContribution);
 
-    // Bind OpenCog Chat Agent - using symbol to avoid TS2693 errors
+    // Distributed reasoning: the backend exposes it; this is the frontend's way to reach it
+    bind(FrontendDistributedReasoningService).toSelf().inSingletonScope();
+    bind(DistributedReasoningServiceSymbol).toService(FrontendDistributedReasoningService);
+
+    // The OpenCog tools for language models
+    bind(OpenCogToolContribution).toSelf().inSingletonScope();
+
+    // Preferences that say which parts run, and the contribution that starts them.
+    // Each service is resolved only when its preference asks for it.
+    bind(PreferenceContribution).toConstantValue({ schema: AiOpenCogPreferenceSchema });
+    bind(CognitiveStartupContribution).toDynamicValue(ctx => new CognitiveStartupContribution({
+        editorIntegration: () => ctx.container.get(CognitiveEditorIntegration),
+        behaviorMonitor: () => ctx.container.get(UserBehaviorMonitorService),
+        sensorMotor: () => ctx.container.get(SensorMotorService),
+        tools: () => ctx.container.get(OpenCogToolContribution)
+    }, ctx.container.get(PreferenceService))).inSingletonScope();
+    bind(FrontendApplicationContribution).toService(CognitiveStartupContribution);
+
+    // Bind the OpenCog chat agent the way Theia's own chat agents are bound
     bind(OpenCogChatAgent).toSelf().inSingletonScope();
-    bind(ChatAgentSymbol).toService(OpenCogChatAgent);
+    bind(Agent).toService(OpenCogChatAgent);
+    bind(ChatAgent).toService(OpenCogChatAgent);
 });

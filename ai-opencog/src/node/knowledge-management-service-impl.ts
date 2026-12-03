@@ -15,6 +15,10 @@
 // *****************************************************************************
 
 import { injectable } from '@theia/core/shared/inversify';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as zlib from 'zlib';
 import { KnowledgeManagementService } from '../common/knowledge-management-service';
 import {
     KnowledgeGraph,
@@ -197,14 +201,21 @@ export class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                 continue;
             }
 
+            // A seed is an atom id or an atom name; relationships are keyed by id, so each
+            // seed is resolved to the ids it stands for in this graph.
+            const seedIds = this.resolveSeedIds(query.seedConcepts, graph);
+            if (seedIds.length === 0) {
+                continue;
+            }
+
             for (const atom of graph.atoms) {
                 if (seedAtomIds.has(atom.id!) || seedAtomIds.has(atom.name!)) {
                     continue; // Skip seed concepts
                 }
 
-                const relevanceScore = await this.calculateRelevanceScore(atom, query.seedConcepts, graph);
+                const relevanceScore = await this.calculateRelevanceScore(atom, seedIds, graph);
                 if (relevanceScore > 0.3) { // Threshold for relevance
-                    const relationshipPath = await this.findRelationshipPath(query.seedConcepts[0], atom.id!, graph);
+                    const relationshipPath = await this.shortestRelationshipPath(seedIds, atom.id!, graph);
                     
                     results.push({
                         concept: atom,
@@ -463,7 +474,26 @@ export class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
 
     // Knowledge Persistence
     async configurePersistence(config: KnowledgePersistenceConfig): Promise<void> {
+        if (config.format !== 'json') {
+            throw new Error(`Knowledge graph persistence format '${config.format}' is not supported; only 'json' is`);
+        }
+        if (config.encryption) {
+            throw new Error('Encrypted knowledge graph persistence is not supported: no key is configured');
+        }
         this.persistenceConfig = { ...config };
+    }
+
+    /**
+     * Where knowledge graphs are stored: AI_OPENCOG_DATA_DIR, or ~/.theia/ai-opencog/knowledge.
+     */
+    protected storageDirectory(): string {
+        return process.env.AI_OPENCOG_DATA_DIR || path.join(os.homedir(), '.theia', 'ai-opencog', 'knowledge');
+    }
+
+    /** A graph id is caller-supplied; it never becomes a path outside the storage directory. */
+    protected storageFile(graphId: string, compressed: boolean): string {
+        const safe = encodeURIComponent(graphId).replace(/\./g, '%2E');
+        return path.join(this.storageDirectory(), `${safe}.json${compressed ? '.gz' : ''}`);
     }
 
     async saveKnowledgeGraph(graphId: string): Promise<boolean> {
@@ -472,17 +502,65 @@ export class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
             return false;
         }
 
-        // Simulate saving to persistent storage
-        // In a real implementation, this would save to a database or file system
-        console.log(`Saving knowledge graph ${graphId} with config:`, this.persistenceConfig);
+        const { compression, backup, versioning } = this.persistenceConfig;
+        const file = this.storageFile(graphId, compression);
+        await fs.promises.mkdir(path.dirname(file), { recursive: true });
+
+        const json = JSON.stringify({ formatVersion: 1, savedAt: Date.now(), graph });
+        const data = compression ? zlib.gzipSync(Buffer.from(json, 'utf8')) : Buffer.from(json, 'utf8');
+
+        if (fs.existsSync(file)) {
+            if (versioning) {
+                const stamp = new Date(fs.statSync(file).mtimeMs).toISOString().replace(/[:.]/g, '-');
+                await fs.promises.copyFile(file, `${file}.${stamp}`);
+            }
+            if (backup) {
+                await fs.promises.copyFile(file, `${file}.bak`);
+            }
+        }
+
+        // Write beside the target and rename, so a crash mid-write never leaves a torn file.
+        const temporary = `${file}.${process.pid}.tmp`;
+        await fs.promises.writeFile(temporary, data);
+        await fs.promises.rename(temporary, file);
+
+        // The other encoding's file, if any, is now stale.
+        const other = this.storageFile(graphId, !compression);
+        if (fs.existsSync(other)) {
+            await fs.promises.unlink(other);
+        }
         return true;
     }
 
     async loadKnowledgeGraph(graphId: string): Promise<KnowledgeGraph | undefined> {
-        // Simulate loading from persistent storage
-        // In a real implementation, this would load from a database or file system
-        console.log(`Loading knowledge graph ${graphId}`);
+        for (const compressed of [this.persistenceConfig.compression, !this.persistenceConfig.compression]) {
+            const file = this.storageFile(graphId, compressed);
+            if (!fs.existsSync(file)) {
+                continue;
+            }
+            const raw = await fs.promises.readFile(file);
+            const stored = JSON.parse((compressed ? zlib.gunzipSync(raw) : raw).toString('utf8'));
+            const graph: KnowledgeGraph | undefined = stored && stored.graph;
+            if (!graph || graph.id !== graphId || !Array.isArray(graph.atoms)) {
+                throw new Error(`Stored knowledge graph ${graphId} is not readable: ${file}`);
+            }
+            this.knowledgeGraphs.set(graph.id, graph);
+            return graph;
+        }
+        // Nothing on disk: the graph in memory, if there is one, is all there is.
         return this.knowledgeGraphs.get(graphId);
+    }
+
+    /** The ids of the graphs in the storage directory. */
+    async listStoredKnowledgeGraphs(): Promise<string[]> {
+        const directory = this.storageDirectory();
+        if (!fs.existsSync(directory)) {
+            return [];
+        }
+        const ids = (await fs.promises.readdir(directory))
+            .filter(name => /\.json(\.gz)?$/.test(name))
+            .map(name => decodeURIComponent(name.replace(/\.json(\.gz)?$/, '')));
+        return Array.from(new Set(ids)).sort();
     }
 
     async exportKnowledgeGraph(graphId: string, options: KnowledgeTransferOptions): Promise<string> {
@@ -685,13 +763,59 @@ export class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
     }
 
     async executeKnowledgeQuery(query: any): Promise<any> {
-        // This would implement a more sophisticated query language
-        // For now, just return a simple result
+        // A query is a set of criteria, all of which must hold. They may be given at the
+        // top level or under `criteria`:
+        //   graphId, domain        - which graphs to search
+        //   atomType               - the atom's type, exactly
+        //   name                   - a substring of the atom's name (case-insensitive), or /regex/
+        //   minStrength, minConfidence - truth value floors
+        //   relatedTo              - an atom id: only atoms a relationship connects to it
+        //   limit                  - at most this many results (default 100)
+        // `type: 'find-relationships'` returns the matching graphs' relationships instead of atoms.
+        const started = Date.now();
+        const criteria = { ...(query?.criteria || {}), ...query };
+        const pattern = typeof criteria.name === 'string' && /^\/.*\/[a-z]*$/.test(criteria.name)
+            ? new RegExp(criteria.name.slice(1, criteria.name.lastIndexOf('/')), criteria.name.slice(criteria.name.lastIndexOf('/') + 1))
+            : undefined;
+        const limit = typeof criteria.limit === 'number' ? criteria.limit : 100;
+        const graphs = Array.from(this.knowledgeGraphs.values()).filter(graph =>
+            (!criteria.graphId || graph.id === criteria.graphId) && (!criteria.domain || graph.domain === criteria.domain));
+
+        const results: any[] = [];
+        for (const graph of graphs) {
+            if (query?.type === 'find-relationships') {
+                for (const relationship of graph.relationships as any[]) {
+                    if (results.length < limit && (!criteria.relatedTo || relationship.source === criteria.relatedTo || relationship.target === criteria.relatedTo)) {
+                        results.push({ graphId: graph.id, relationship });
+                    }
+                }
+                continue;
+            }
+            const related = criteria.relatedTo
+                ? new Set((graph.relationships as any[]).flatMap(r => r.source === criteria.relatedTo ? [r.target] : r.target === criteria.relatedTo ? [r.source] : []))
+                : undefined;
+            for (const atom of graph.atoms) {
+                if (results.length >= limit) {
+                    break;
+                }
+                const name = atom.name || '';
+                if ((criteria.atomType && atom.type !== criteria.atomType)
+                    || (pattern && !pattern.test(name))
+                    || (!pattern && typeof criteria.name === 'string' && !name.toLowerCase().includes(criteria.name.toLowerCase()))
+                    || (typeof criteria.minStrength === 'number' && (atom.truthValue?.strength ?? 0) < criteria.minStrength)
+                    || (typeof criteria.minConfidence === 'number' && (atom.truthValue?.confidence ?? 0) < criteria.minConfidence)
+                    || (related && !(atom.id && related.has(atom.id)))) {
+                    continue;
+                }
+                results.push({ graphId: graph.id, atom });
+            }
+        }
         return {
             query,
-            results: [],
-            executionTime: Date.now(),
-            message: 'Query execution not yet implemented'
+            results,
+            graphsSearched: graphs.length,
+            // Milliseconds the query took.
+            executionTime: Date.now() - started
         };
     }
 
@@ -722,6 +846,31 @@ export class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         // (Would be updated by validation methods)
         
         graph.metadata.updatedAt = Date.now();
+    }
+
+    /** The ids, in this graph, of the atoms a list of seed ids or names refers to. */
+    private resolveSeedIds(seedConcepts: string[], graph: KnowledgeGraph): string[] {
+        const ids = new Set<string>();
+        for (const seed of seedConcepts) {
+            for (const atom of graph.atoms) {
+                if (atom.id !== undefined && (atom.id === seed || atom.name === seed)) {
+                    ids.add(atom.id);
+                }
+            }
+        }
+        return Array.from(ids);
+    }
+
+    /** The shortest path from any of the seeds to the target; empty when none connects. */
+    private async shortestRelationshipPath(seedIds: string[], targetAtomId: string, graph: KnowledgeGraph): Promise<KnowledgeRelationship[]> {
+        let best: KnowledgeRelationship[] = [];
+        for (const seedId of seedIds) {
+            const path = await this.findRelationshipPath(seedId, targetAtomId, graph);
+            if (path.length > 0 && (best.length === 0 || path.length < best.length)) {
+                best = path;
+            }
+        }
+        return best;
     }
 
     private async calculateRelevanceScore(atom: Atom, seedConcepts: string[], graph: KnowledgeGraph): Promise<number> {

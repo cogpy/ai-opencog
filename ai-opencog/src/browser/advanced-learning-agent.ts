@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import type { PromptVariantSet, LanguageModelRequirement, AgentSpecificVariables } from '@theia/ai-core';
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { Agent } from '@theia/ai-core';
 import { OpenCogService } from '../common/opencog-service';
@@ -34,6 +35,7 @@ import {
     Tensor3D,
     LearningContext
 } from '../common/opencog-types';
+import { applyOperation } from '../common/ml/tensor3d';
 
 /**
  * Advanced Learning Agent - Specialized agent for sophisticated machine learning algorithms
@@ -41,6 +43,9 @@ import {
  */
 @injectable()
 export class AdvancedLearningAgent implements Agent {
+    readonly prompts: PromptVariantSet[] = [];
+    readonly languageModelRequirements: LanguageModelRequirement[] = [];
+    readonly agentSpecificVariables: AgentSpecificVariables[] = [];
     readonly id = 'opencog-advanced-learning';
     readonly name = 'Advanced Learning Agent';
     readonly description = 'Specialized agent for advanced machine learning algorithms including deep learning, meta-learning, and ensemble methods';
@@ -254,18 +259,17 @@ export class AdvancedLearningAgent implements Agent {
     }> {
         console.log(`Performing active learning with ${labeledData.length} labeled and ${unlabeledPool.length} unlabeled samples`);
         
-        const model = await this.advancedLearningService.createAdvancedModel('active_learning', config);
-        
-        // Initial training on labeled data
-        await this.advancedLearningService.trainAdvancedModel(model.id, labeledData);
-        
-        // Simulate intelligent sample selection
-        const numToSelect = Math.min(config.batchSize, unlabeledPool.length);
-        const selectedIndices = this.selectMostInformativeSamples(unlabeledPool, numToSelect);
-        const selectedSamples = selectedIndices.map(i => unlabeledPool[i]);
-        
-        // Estimate expected improvement
-        const expectedImprovement = this.estimateImprovementFromSamples(selectedSamples);
+        // The model is trained on the labelled data, then asked which of the pool it is least sure of.
+        const model = await this.openCogService.initializeActiveLearning(config);
+        await this.openCogService.updateWithActiveLabels(model.id, labeledData);
+        const query = await this.openCogService.queryForLabels(model.id, unlabeledPool);
+        const selectedSamples = query.selectedSamples;
+
+        // The mean uncertainty of the selection (0-1): how much the model has to gain from
+        // these labels. It is not a forecast of accuracy gained.
+        const expectedImprovement = query.uncertaintyScores.length
+            ? query.uncertaintyScores.reduce((sum, u) => sum + u, 0) / query.uncertaintyScores.length
+            : 0;
 
         // Track active learning efficiency
         await this.openCogService.learn({
@@ -297,10 +301,10 @@ export class AdvancedLearningAgent implements Agent {
     ): Promise<Tensor3D> {
         console.log(`Processing 3D tensor with shape [${tensor.shape.join(', ')}] using operation: ${operation}`);
         
-        // Simulate 3D tensor operation
+        const output = applyOperation(tensor.data as ArrayLike<number>, tensor.shape, operation, parameters || {});
         const result: Tensor3D = {
-            data: this.performTensor3DOperation(tensor.data, operation, parameters),
-            shape: this.calculateOutputShape3D(tensor.shape, operation, parameters),
+            data: output.data,
+            shape: output.shape,
             dtype: tensor.dtype,
             description: `${operation} applied to ${tensor.description || '3D tensor'}`,
             operations: [
@@ -352,79 +356,6 @@ export class AdvancedLearningAgent implements Agent {
 
     // Helper methods
 
-    private selectMostInformativeSamples(unlabeledPool: any[], numToSelect: number): number[] {
-        // Simulate uncertainty-based sample selection
-        const uncertainties = unlabeledPool.map(() => Math.random());
-        const indices = Array.from({ length: unlabeledPool.length }, (_, i) => i);
-        
-        // Sort by uncertainty (descending) and take top samples
-        indices.sort((a, b) => uncertainties[b] - uncertainties[a]);
-        return indices.slice(0, numToSelect);
-    }
-
-    private estimateImprovementFromSamples(samples: any[]): number {
-        // Simulate expected improvement calculation
-        return 0.05 + Math.random() * 0.1; // 5-15% improvement
-    }
-
-    private performTensor3DOperation(data: number[] | Float32Array | Float64Array, operation: string, parameters?: Record<string, any>): Float32Array {
-        // Simulate 3D tensor operations
-        const inputArray = data instanceof Array ? new Float32Array(data) : data as Float32Array;
-        const result = new Float32Array(inputArray.length);
-        
-        switch (operation) {
-            case 'conv3d':
-                // Simulate 3D convolution
-                for (let i = 0; i < result.length; i++) {
-                    result[i] = inputArray[i] * 0.9 + Math.random() * 0.1;
-                }
-                break;
-            case 'pool3d':
-                // Simulate 3D pooling
-                for (let i = 0; i < result.length; i++) {
-                    result[i] = Math.max(inputArray[i], Math.random());
-                }
-                break;
-            case 'normalize3d':
-                // Simulate 3D normalization
-                const mean = inputArray.reduce((sum, val) => sum + val, 0) / inputArray.length;
-                for (let i = 0; i < result.length; i++) {
-                    result[i] = (inputArray[i] - mean) / (Math.sqrt(mean) + 1e-8);
-                }
-                break;
-            default:
-                // Default: pass through with slight modification
-                for (let i = 0; i < result.length; i++) {
-                    result[i] = inputArray[i] * 1.01;
-                }
-        }
-        
-        return result;
-    }
-
-    private calculateOutputShape3D(inputShape: [number, number, number], operation: string, parameters?: Record<string, any>): [number, number, number] {
-        switch (operation) {
-            case 'conv3d':
-                const kernelSize = parameters?.kernelSize || 3;
-                const stride = parameters?.stride || 1;
-                const padding = parameters?.padding === 'same' ? Math.floor(kernelSize / 2) : 0;
-                return [
-                    Math.floor((inputShape[0] + 2 * padding - kernelSize) / stride + 1),
-                    Math.floor((inputShape[1] + 2 * padding - kernelSize) / stride + 1),
-                    Math.floor((inputShape[2] + 2 * padding - kernelSize) / stride + 1)
-                ];
-            case 'pool3d':
-                const poolSize = parameters?.poolSize || 2;
-                const poolStride = parameters?.stride || poolSize;
-                return [
-                    Math.floor(inputShape[0] / poolStride),
-                    Math.floor(inputShape[1] / poolStride),
-                    Math.floor(inputShape[2] / poolStride)
-                ];
-            default:
-                return inputShape; // No shape change
-        }
-    }
 
     private findBestPerformingType(averagePerformance: Record<AdvancedLearningType, number>): AdvancedLearningType {
         let bestType: AdvancedLearningType = 'deep_neural_network';

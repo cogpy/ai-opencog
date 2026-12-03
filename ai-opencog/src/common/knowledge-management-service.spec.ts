@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { withTheiaMocks } from '../test/theia-mocks';
 import { expect } from 'chai';
 import { Container } from '@theia/core/shared/inversify';
 import { KnowledgeManagementServiceImpl } from '../node/knowledge-management-service-impl';
@@ -30,7 +31,7 @@ describe('KnowledgeManagementService', () => {
     let kmService: KnowledgeManagementService;
 
     beforeEach(() => {
-        const container = new Container();
+        const container = withTheiaMocks(new Container());
         container.bind(KnowledgeManagementServiceImpl).toSelf().inSingletonScope();
         kmService = container.get(KnowledgeManagementServiceImpl);
     });
@@ -258,8 +259,8 @@ describe('KnowledgeManagementService', () => {
             await kmService.addAtomToGraph(graph.id, { type: 'ConceptNode', name: 'interface' });
 
             const categorization = await kmService.categorizeAtoms(graph.id);
-            expect(categorization).to.be.instanceOf(Map);
-            expect(categorization.size).to.be.greaterThan(0);
+            expect(categorization).to.be.an('object'); // a Record: it has to cross JSON-RPC
+            expect(Object.keys(categorization).length).to.be.greaterThan(0);
         });
     });
 

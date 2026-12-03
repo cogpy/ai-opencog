@@ -16,6 +16,8 @@
 
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { Agent } from '@theia/ai-core/lib/common/agent';
+import * as fs from 'fs';
+import { toFsPath } from './analytics/workspace-analyzer';
 import { WorkspaceServer } from '@theia/workspace/lib/common';
 import { OpenCogService } from '../common/opencog-service';
 import { Atom, ReasoningQuery } from '../common/opencog-types';
@@ -44,8 +46,8 @@ export class CodeAnalysisAgent implements Agent {
     }
 
     async analyzeCode(fileUri: string): Promise<any> {
-        // Mock file reading for backend compilation
-        const code = `// Mock code content for ${fileUri}`;
+        // The file itself is read from disk; a file that cannot be read is an error, not an empty analysis.
+        const code = await fs.promises.readFile(toFsPath(fileUri), 'utf8');
         const atoms = this.extractCodeAtoms(code);
         
         // Add atoms to OpenCog AtomSpace

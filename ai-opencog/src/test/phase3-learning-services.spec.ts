@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { withTheiaMocks } from './theia-mocks';
 import { expect } from 'chai';
 import { Container } from '@theia/core/shared/inversify';
 import { SupervisedLearningServiceImpl } from '../node/supervised-learning-service';
@@ -26,7 +27,7 @@ describe('Phase 3 Learning Services', () => {
     let container: Container;
 
     beforeEach(() => {
-        container = new Container();
+        container = withTheiaMocks(new Container());
         container.bind(PatternMatchingEngine).toSelf().inSingletonScope();
         container.bind(SupervisedLearningServiceImpl).toSelf().inSingletonScope();
         container.bind(UnsupervisedLearningServiceImpl).toSelf().inSingletonScope();

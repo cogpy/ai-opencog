@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { withTheiaMocks } from '../test/theia-mocks';
 import { expect } from 'chai';
 import { Container } from '@theia/core/shared/inversify';
 import { AtomSpaceService } from '../node/atomspace-service';
@@ -23,7 +24,7 @@ describe('AtomSpaceService', () => {
     let atomSpaceService: AtomSpaceService;
 
     beforeEach(() => {
-        const container = new Container();
+        const container = withTheiaMocks(new Container());
         container.bind(AtomSpaceService).toSelf().inSingletonScope();
         atomSpaceService = container.get(AtomSpaceService);
     });

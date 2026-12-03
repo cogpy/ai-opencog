@@ -14,8 +14,8 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
-import { inject, injectable, postConstruct } from '@theia/core/shared/inversify';
-import { AbstractViewContribution, FrontendApplication } from '@theia/core/lib/browser';
+import { injectable } from '@theia/core/shared/inversify';
+import { AbstractViewContribution, CommonMenus, FrontendApplication } from '@theia/core/lib/browser';
 import { Command, CommandRegistry } from '@theia/core/lib/common/command';
 import { MenuModelRegistry } from '@theia/core/lib/common/menu';
 import { nls } from '@theia/core/lib/common/nls';
@@ -68,11 +68,6 @@ export class CognitiveWidgetsContribution extends AbstractViewContribution<CodeI
             defaultWidgetOptions: { area: 'right' },
             toggleCommandId: COGNITIVE_WIDGETS_COMMANDS.SHOW_CODE_INTELLIGENCE.id
         });
-    }
-
-    @postConstruct()
-    protected init(): void {
-        this.viewDidChange.fire();
     }
 
     registerCommands(commands: CommandRegistry): void {
@@ -129,12 +124,11 @@ export class CognitiveWidgetsContribution extends AbstractViewContribution<CodeI
 
     registerMenus(menus: MenuModelRegistry): void {
         // Register menu items in View menu
-        const viewMenu = 'view/view-submenu';
-        const cognitiveSubmenu = 'view/cognitive-submenu';
+        const cognitiveSubmenu = [...CommonMenus.VIEW, 'cognitive-submenu'];
         
         // Create cognitive submenu
         menus.registerSubmenu(cognitiveSubmenu, nls.localize('theia/ai/cognitive/menu', 'Cognitive Views'), {
-            order: '9'
+            sortString: '9'
         });
 
         // Add individual widget menu items

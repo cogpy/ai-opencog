@@ -56,16 +56,19 @@ export class CognitiveEditorIntegration implements Disposable {
     private setupEditorIntegration(): void {
         // Listen for editor creation
         this.disposables.push(
-            this.editorManager.onCreated(editor => {
-                if (editor instanceof MonacoEditor) {
+            this.editorManager.onCreated(widget => {
+                // onCreated hands over the EditorWidget; the Monaco editor is inside it.
+                const editor = MonacoEditor.get(widget);
+                if (editor) {
                     this.integrateWithEditor(editor);
                 }
             })
         );
 
         // Integrate with existing editors
-        this.editorManager.all.forEach(editor => {
-            if (editor instanceof MonacoEditor) {
+        this.editorManager.all.forEach(widget => {
+            const editor = MonacoEditor.get(widget);
+            if (editor) {
                 this.integrateWithEditor(editor);
             }
         });
@@ -76,6 +79,9 @@ export class CognitiveEditorIntegration implements Disposable {
         if (!model) return;
 
         const uri = model.uri.toString();
+        if (this.editorAnalyzers.has(uri)) {
+            return; // a second editor on the same document shares the first one's analysis
+        }
         const editorDisposables = new DisposableCollection();
         
         // Start real-time analysis
@@ -128,7 +134,8 @@ export class CognitiveEditorIntegration implements Disposable {
                         edit: {
                             edits: suggestion.changes.map(change => ({
                                 resource: model.uri,
-                                edit: {
+                                versionId: undefined,
+                                textEdit: {
                                     range: change.range,
                                     text: change.newText
                                 }
@@ -309,10 +316,9 @@ export class CognitiveEditorIntegration implements Disposable {
      */
     async applyCognitiveRefactoring(suggestionId: string, fileUri: string): Promise<boolean> {
         // Find the editor for the file
-        const editor = this.editorManager.all.find(e => 
-            e instanceof MonacoEditor && 
-            e.getControl().getModel()?.uri.toString() === fileUri
-        ) as MonacoEditor;
+        const editor = this.editorManager.all
+            .map(widget => MonacoEditor.get(widget))
+            .find(e => e?.getControl().getModel()?.uri.toString() === fileUri);
 
         if (!editor) {
             return false;

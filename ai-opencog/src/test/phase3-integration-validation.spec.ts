@@ -8,6 +8,8 @@
  * SPDX-License-Identifier: EPL-2.0
  */
 
+import { withTheiaMocks } from './theia-mocks';
+import { KnowledgeManagementService } from '../common/knowledge-management-service';
 import { expect } from 'chai';
 import { Container } from '@theia/core/shared/inversify';
 import { OpenCogService } from '../common/opencog-service';
@@ -31,7 +33,7 @@ describe('Phase 3 Integration Validation', () => {
     let behaviorAgent: UserBehaviorLearningAgent;
 
     beforeEach(() => {
-        container = new Container();
+        container = withTheiaMocks(new Container());
         
         // Mock OpenCog Service
         openCogService = {
@@ -62,11 +64,23 @@ describe('Phase 3 Integration Validation', () => {
             ]
         };
 
+        // The agents take their services by injection: the mocks go into the container
+        // first. Anything the mock does not define answers with an empty result.
+        const lenient = (target: any) => new Proxy(target, {
+            get: (object, key) => key in object ? object[key] : (typeof key === 'string' && key !== 'then' ? async () => [] : undefined)
+        });
+        openCogService = lenient(openCogService);
+        container.bind(OpenCogService).toConstantValue(openCogService);
+        container.bind(KnowledgeManagementService).toConstantValue(lenient({}));
+        for (const agent of [ComprehensiveCodeAnalysisAgent, IntelligentAssistanceAgent, AdvancedReasoningAgent, UserBehaviorLearningAgent]) {
+            container.bind(agent as any).toSelf().inSingletonScope();
+        }
+
         // Initialize agents
-        codeAnalysisAgent = new ComprehensiveCodeAnalysisAgent();
-        assistanceAgent = new IntelligentAssistanceAgent();
-        reasoningAgent = new AdvancedReasoningAgent();
-        behaviorAgent = new UserBehaviorLearningAgent();
+        codeAnalysisAgent = container.get(ComprehensiveCodeAnalysisAgent);
+        assistanceAgent = container.get(IntelligentAssistanceAgent);
+        reasoningAgent = container.get(AdvancedReasoningAgent);
+        behaviorAgent = container.get(UserBehaviorLearningAgent);
 
         // Configure mock dependencies (in real implementation these would be injected)
         (codeAnalysisAgent as any).openCogService = openCogService;
@@ -95,6 +109,11 @@ describe('Phase 3 Integration Validation', () => {
             expect(assistance).to.have.property('confidence');
 
             // Sub-task 3: Learning Agents for User Behavior
+            // Recommendations come from what the user has done: a user with a run of
+            // failed actions is recommended help; one with no history is recommended nothing.
+            for (const success of [true, false, false]) {
+                await behaviorAgent.trackUserBehavior('test-user', 'command-execute', { command: 'build' }, 500, success);
+            }
             const recommendations = await behaviorAgent.getBehaviorRecommendations('test-user');
             expect(recommendations).to.be.an('array');
             expect(recommendations.length).to.be.greaterThan(0);
@@ -143,7 +162,8 @@ describe('Phase 3 Integration Validation', () => {
             });
 
             const analytics = await behaviorAgent.getBehaviorAnalytics('test-user');
-            expect(analytics).to.have.property('interactionCount');
+            expect(analytics).to.have.property('totalActions');
+            expect(analytics.totalActions).to.equal(1);
         });
 
         it('should validate documentation is updated', () => {
@@ -334,7 +354,7 @@ describe('Phase 3 Integration Validation', () => {
                 reason: async () => { throw new Error('Service temporarily unavailable'); }
             };
 
-            const resilientAgent = new AdvancedReasoningAgent();
+            const resilientAgent = container.get(AdvancedReasoningAgent);
             (resilientAgent as any).openCogService = failingService;
 
             // Agent should handle service failures gracefully

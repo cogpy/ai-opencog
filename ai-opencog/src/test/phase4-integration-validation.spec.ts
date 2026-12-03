@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { withTheiaMocks } from './theia-mocks';
 import { Container } from '@theia/core/shared/inversify';
 import { expect } from 'chai';
 import { OpenCogService } from '../common/opencog-service';
@@ -28,6 +29,7 @@ import { LearningProgressWidget } from '../browser/cognitive-widgets/learning-pr
 import { KnowledgeExplorerWidget } from '../browser/cognitive-widgets/knowledge-explorer-widget';
 import { CognitiveAssistantWidget } from '../browser/cognitive-widgets/cognitive-assistant-widget';
 import { OpenCogChatAgent } from '../browser/opencog-chat-agent';
+import { AdvancedReasoningAgent } from '../browser/advanced-reasoning-agent';
 
 describe('Phase 4: Frontend Integration Validation', () => {
     let container: Container;
@@ -89,6 +91,10 @@ describe('Phase 4: Frontend Integration Validation', () => {
 
     const mockEditorManager = {
         onActiveEditorChanged: () => ({ dispose: () => {} }),
+        onCurrentEditorChanged: () => ({ dispose: () => {} }),
+        onCreated: () => ({ dispose: () => {} }),
+        currentEditor: undefined,
+        all: [],
         activeEditor: {
             getControl: () => ({
                 getModel: () => ({
@@ -100,7 +106,7 @@ describe('Phase 4: Frontend Integration Validation', () => {
     };
 
     beforeEach(() => {
-        container = new Container();
+        container = withTheiaMocks(new Container());
         
         // Bind all required services
         container.bind(OpenCogService).toConstantValue(mockOpenCogService as any);
@@ -119,6 +125,8 @@ describe('Phase 4: Frontend Integration Validation', () => {
             })
         } as any);
         container.bind(EditorManager).toConstantValue(mockEditorManager as any);
+        // The chat agent also takes the reasoning agent.
+        container.bind(AdvancedReasoningAgent).toConstantValue({ solveComplexProblem: async () => ({ confidence: 0.8 }) } as any);
     });
 
     describe('Phase 4 Core Components Validation', () => {
@@ -153,7 +161,7 @@ describe('Phase 4: Frontend Integration Validation', () => {
             const chatAgent = container.get(OpenCogChatAgent);
 
             expect(chatAgent).to.be.instanceOf(OpenCogChatAgent);
-            expect(chatAgent.id).to.equal('opencog-reasoning');
+            expect(chatAgent.id).to.equal('opencog');
             expect(chatAgent.name).to.include('OpenCog');
             expect(typeof chatAgent.invoke).to.equal('function');
         });
@@ -335,7 +343,7 @@ describe('Phase 4: Frontend Integration Validation', () => {
                 learn: async () => { throw new Error('Service unavailable'); }
             };
 
-            container.bind(OpenCogService).toConstantValue(failingService as any);
+            container.rebind(OpenCogService).toConstantValue(failingService as any);
             container.bind(CodeIntelligenceWidget).toSelf();
 
             const widget = container.get(CodeIntelligenceWidget);
@@ -354,7 +362,7 @@ describe('Phase 4: Frontend Integration Validation', () => {
                 })
             };
 
-            container.bind(RealTimeCodeAnalyzer).toConstantValue(disposableAnalyzer as any);
+            container.rebind(RealTimeCodeAnalyzer).toConstantValue(disposableAnalyzer as any);
             container.bind(CodeIntelligenceWidget).toSelf();
 
             const widget = container.get(CodeIntelligenceWidget);

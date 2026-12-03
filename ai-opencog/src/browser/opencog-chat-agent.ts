@@ -37,8 +37,7 @@ export class OpenCogChatAgent extends AbstractStreamParsingChatAgent {
     readonly languageModelRequirements: LanguageModelRequirement[] = [
         {
             purpose: 'chat',
-            identifier: 'openai/gpt-4',
-            fallBackToAnyModel: true
+            identifier: 'openai/gpt-4'
         }
     ];
     protected readonly defaultLanguageModelPurpose = 'chat';
@@ -137,7 +136,7 @@ Remember: You have cognitive reasoning capabilities that go beyond standard lang
         try {
             // 1. Pattern recognition and analysis
             const patterns = await this.openCogService.recognizePatterns({
-                input: userQuery,
+                data: userQuery,
                 context: {
                     sessionId: request.session.id,
                     userId: 'current-user', // TODO: Get actual user ID
@@ -146,7 +145,7 @@ Remember: You have cognitive reasoning capabilities that go beyond standard lang
                     ).slice(-5) // Last 5 queries for context
                 }
             });
-            analysis.patterns = patterns.patterns || [];
+            analysis.patterns = patterns || [];
 
             // 2. Advanced reasoning based on query type
             let reasoningResult;
@@ -154,6 +153,8 @@ Remember: You have cognitive reasoning capabilities that go beyond standard lang
                 reasoningResult = await this.reasoningAgent.solveComplexProblem({
                     id: `debug-${Date.now()}`,
                     title: 'Debugging Assistance',
+                    description: userQuery,
+                    context: {},
                     domain: 'debugging',
                     complexity: this.assessComplexity(userQuery),
                     constraints: ['maintain-functionality', 'preserve-intent'],
@@ -163,6 +164,8 @@ Remember: You have cognitive reasoning capabilities that go beyond standard lang
                 reasoningResult = await this.reasoningAgent.solveComplexProblem({
                     id: `analysis-${Date.now()}`,
                     title: 'Code Analysis',
+                    description: userQuery,
+                    context: {},
                     domain: 'code-analysis',
                     complexity: this.assessComplexity(userQuery),
                     constraints: ['accuracy', 'best-practices'],
@@ -173,6 +176,8 @@ Remember: You have cognitive reasoning capabilities that go beyond standard lang
                 reasoningResult = await this.reasoningAgent.solveComplexProblem({
                     id: `general-${Date.now()}`,
                     title: 'General Assistance',
+                    description: userQuery,
+                    context: {},
                     domain: 'general',
                     complexity: this.assessComplexity(userQuery),
                     constraints: ['helpfulness', 'accuracy'],
@@ -187,17 +192,15 @@ Remember: You have cognitive reasoning capabilities that go beyond standard lang
             };
 
             // 3. Knowledge retrieval
-            const knowledgeResults = await this.knowledgeService.queryKnowledge(userQuery, {
-                maxResults: 5,
-                threshold: 0.6
+            const knowledgeResults = await this.knowledgeService.searchAtoms(userQuery, {
+                maxResults: 5
             });
-            analysis.knowledge = knowledgeResults.results || [];
+            analysis.knowledge = knowledgeResults || [];
 
             // 4. User behavior and learning insights
-            await this.learningAgent.trackUserInteraction('current-user', {
-                action: 'chat-query',
-                context: { query: userQuery, sessionId: request.session.id },
-                timestamp: Date.now()
+            await this.learningAgent.trackUserBehavior('current-user', 'chat-query', {
+                query: userQuery,
+                sessionId: request.session.id
             });
 
             // 5. Get intelligent assistance suggestions
@@ -270,7 +273,7 @@ ${analysis.suggestions.length > 0 ? `**Suggestions Available**: ${analysis.sugge
 
     private getCurrentFile(request: MutableChatRequestModel): string | undefined {
         // Try to extract current file from context variables if available
-        const fileVariables = request.context.variables.filter(v => v.name.includes('file') || v.name.includes('editor'));
+        const fileVariables = request.context.variables.filter(v => v.variable.name.includes('file') || v.variable.name.includes('editor'));
         if (fileVariables.length > 0) {
             return fileVariables[0].value?.toString();
         }

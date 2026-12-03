@@ -71,11 +71,11 @@ export class CognitiveAnalysisAgent implements Agent {
     readonly languageModelRequirements: LanguageModelRequirement[] = [
         {
             purpose: 'cognitive-analysis',
-            languageModelId: 'gpt-4-turbo'
+            identifier: 'gpt-4-turbo'
         },
         {
             purpose: 'reasoning-explanation', 
-            languageModelId: 'claude-3-sonnet'
+            identifier: 'claude-3-sonnet'
         }
     ];
 

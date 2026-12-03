@@ -9,17 +9,42 @@
  */
 
 import { expect } from 'chai';
-import { ResourceManager } from '../common/resource-manager';
+import { ReclaimableStore, ResourceManager, setAvailableCoreCount } from '../common/resource-manager';
+import { setSystemProbe, telemetry } from '../common/telemetry';
+
+/** A real in-memory store: items of known size, the oldest reclaimed first. */
+class ItemStore implements ReclaimableStore {
+    items: number[];
+    constructor(items: number[]) { this.items = items; }
+    estimateBytes(): number {
+        return this.items.reduce((sum, size) => sum + size, 0);
+    }
+    reclaim(targetBytes: number): { itemsRemoved: number; bytesFreed: number } {
+        let itemsRemoved = 0, bytesFreed = 0;
+        while (bytesFreed < targetBytes && this.items.length > 0) {
+            bytesFreed += this.items.shift()!;
+            itemsRemoved++;
+        }
+        return { itemsRemoved, bytesFreed };
+    }
+}
+const MB = 1024 * 1024;
 
 describe('ResourceManager', () => {
     let resourceManager: ResourceManager;
 
     beforeEach(() => {
+        telemetry.reset();
+        // A fixed reading of the machine, so the figures asserted below are known.
+        setSystemProbe(() => ({ cpuPercent: 3, memoryUsedMb: 250, memoryTotalMb: 1000, uptimeMs: 1000 }));
         resourceManager = new ResourceManager();
     });
 
     afterEach(() => {
         resourceManager.dispose();
+        setSystemProbe(undefined);
+        setAvailableCoreCount(undefined);
+        telemetry.reset();
     });
 
     it('should initialize with default metrics and thresholds', () => {
@@ -29,28 +54,66 @@ describe('ResourceManager', () => {
         expect(metrics).to.have.property('performance');
         expect(metrics).to.have.property('utilization');
         
+        // No store registered and nothing recorded: there is nothing to report.
         expect(metrics.memoryUsage.total).to.equal(0);
         expect(metrics.performance.queryLatency).to.equal(0);
-        expect(metrics.utilization.cpuUsage).to.equal(0);
+        // CPU and memory utilisation are what the system probe measured.
+        expect(metrics.utilization.cpuUsage).to.equal(3);
+        expect(metrics.utilization.memoryUtilization).to.equal(25);
+        // Nothing measures these, so they are not made up.
+        expect(metrics.utilization.diskUsage).to.equal(0);
+        expect(metrics.utilization.networkBandwidth).to.equal(0);
     });
 
-    it('should optimize AtomSpace memory', async () => {
-        // Set some initial memory usage
+    it('should report latency and throughput from recorded operations', () => {
+        telemetry.recordOperation(40);
+        telemetry.recordOperation(80);
+        telemetry.recordReasoning('pln', { latencyMs: 30, success: true });
+        telemetry.recordReasoning('pln', { latencyMs: 50, success: true });
+
+        // A reasoning call is an operation too: four operations, 200ms between them.
+        const metrics = resourceManager.getMetrics();
+        expect(metrics.performance.queryLatency).to.equal(50);
+        expect(metrics.performance.throughput).to.be.closeTo(4 / 60, 1e-9);
+        expect(metrics.performance.reasoningLatency).to.equal(40);
+    });
+
+    it('should read memory usage from registered stores', async () => {
+        resourceManager.registerStore('atomSpace', new ItemStore([10 * MB, 20 * MB]));
+        resourceManager.registerStore('cache', new ItemStore([5 * MB]));
+
+        const metrics = await resourceManager.refresh();
+        expect(metrics.memoryUsage.atomSpace).to.equal(30 * MB);
+        expect(metrics.memoryUsage.cache).to.equal(5 * MB);
+        expect(metrics.memoryUsage.learningModels).to.equal(0);
+        expect(metrics.memoryUsage.total).to.equal(35 * MB);
+    });
+
+    it('should free nothing when no AtomSpace store is registered', async () => {
         resourceManager.updateMetrics({
-            memoryUsage: {
-                atomSpace: 100 * 1024 * 1024, // 100MB
-                learningModels: 50 * 1024 * 1024,
-                cache: 25 * 1024 * 1024,
-                total: 175 * 1024 * 1024
-            }
+            memoryUsage: { atomSpace: 100 * MB, learningModels: 0, cache: 0, total: 100 * MB }
         });
 
         const optimization = await resourceManager.optimizeAtomSpaceMemory();
+        expect(optimization.atomsRemoved).to.equal(0);
+        expect(optimization.memoryFreed).to.equal(0);
+        expect(optimization.afterSize).to.equal(optimization.beforeSize);
+        expect(optimization.reason).to.be.a('string');
+    });
+
+    it('should optimize AtomSpace memory', async () => {
+        // 100 atoms of 1MB each: a fifth of the store is the target.
+        const store = new ItemStore(Array.from({ length: 100 }, () => MB));
+        resourceManager.registerStore('atomSpace', store);
+
+        const optimization = await resourceManager.optimizeAtomSpaceMemory();
         
-        expect(optimization.beforeSize).to.equal(100 * 1024 * 1024);
-        expect(optimization.afterSize).to.be.lessThan(optimization.beforeSize);
-        expect(optimization.atomsRemoved).to.be.greaterThan(0);
-        expect(optimization.memoryFreed).to.be.greaterThan(0);
+        expect(optimization.beforeSize).to.equal(100 * MB);
+        expect(optimization.atomsRemoved).to.equal(20);
+        expect(optimization.memoryFreed).to.equal(20 * MB);
+        expect(optimization.afterSize).to.equal(80 * MB);
+        // The atoms are really gone from the store.
+        expect(store.items).to.have.length(80);
     });
 
     it('should distribute processing tasks', async () => {
@@ -71,6 +134,22 @@ describe('ResourceManager', () => {
         expect(highPriorityAssignment!.estimatedCompletion).to.be.a('number');
     });
 
+    it('should queue tasks behind one another on the cores there are', async () => {
+        setAvailableCoreCount(2);
+        const before = Date.now();
+        const assignments = await resourceManager.distributeProcessing([
+            { id: 'a', type: 'reasoning', priority: 3, estimatedTime: 1000 },
+            { id: 'b', type: 'reasoning', priority: 2, estimatedTime: 1000 },
+            { id: 'c', type: 'learning', priority: 1, estimatedTime: 500 }
+        ]);
+        const byId = new Map(assignments.map(a => [a.taskId, a]));
+
+        // Two cores: a and b run side by side, c waits for one of them.
+        expect(byId.get('a')!.assignedCore).to.not.equal(byId.get('b')!.assignedCore);
+        expect(new Set(assignments.map(a => a.assignedCore)).size).to.equal(2);
+        expect(byId.get('c')!.estimatedCompletion - before).to.be.at.least(1500);
+    });
+
     it('should optimize network communication', async () => {
         // Set high network bandwidth to trigger optimization
         resourceManager.updateMetrics({
@@ -87,7 +166,8 @@ describe('ResourceManager', () => {
         expect(optimization.compressionEnabled).to.be.true;
         expect(optimization.batchingEnabled).to.be.true;
         expect(optimization.connectionPoolSize).to.be.greaterThan(1);
-        expect(optimization.estimatedBandwidthSaving).to.be.greaterThan(0);
+        // No saving is measured, so none is claimed.
+        expect(optimization.estimatedBandwidthSaving).to.equal(0);
     });
 
     it('should update resource thresholds', () => {
@@ -133,27 +213,31 @@ describe('ResourceManager', () => {
     });
 
     it('should perform automatic optimization', async () => {
-        // Set metrics that would trigger optimization
-        resourceManager.updateMetrics({
-            memoryUsage: {
-                atomSpace: 350 * 1024 * 1024,
-                learningModels: 50 * 1024 * 1024,
-                cache: 30 * 1024 * 1024,
-                total: 430 * 1024 * 1024 // Above warning threshold (400MB)
-            },
-            performance: {
-                queryLatency: 90, // Above warning threshold (80ms)
-                reasoningLatency: 150,
-                learningLatency: 120,
-                throughput: 50
-            }
-        });
+        // 450 atoms of 1MB: above the 400MB warning threshold.
+        const store = new ItemStore(Array.from({ length: 450 }, () => MB));
+        resourceManager.registerStore('atomSpace', store);
+        // Query caching is off, and the measured latency is above the 80ms warning threshold.
+        resourceManager.setOptimizationStrategy('query_caching', false);
+        telemetry.recordOperation(90);
 
         const result = await resourceManager.performAutoOptimization();
         
-        expect(result.actionsPerformed).to.be.an('array');
-        expect(result.actionsPerformed.length).to.be.greaterThan(0);
-        expect(result.metricsImprovement).to.be.an('object');
+        expect(result.actionsPerformed).to.have.length(2);
+        // 20% of 450MB is over the 50MB cap, so 50 atoms go.
+        expect(store.items).to.have.length(400);
+        expect(result.metricsImprovement.memoryUsage!.total).to.equal(-50 * MB);
+        expect(resourceManager.getOptimizationStrategies().find(s => s.name === 'Query Caching')!.enabled).to.be.true;
+        // Latency is re-measured, not assumed to have improved.
+        expect(result.metricsImprovement.performance!.queryLatency).to.equal(0);
+    });
+
+    it('should report no action when there is nothing it can do', async () => {
+        resourceManager.updateMetrics({
+            memoryUsage: { atomSpace: 430 * MB, learningModels: 0, cache: 0, total: 430 * MB }
+        });
+
+        const result = await resourceManager.performAutoOptimization();
+        expect(result.actionsPerformed).to.deep.equal([]);
     });
 
     it('should start and stop monitoring', () => {

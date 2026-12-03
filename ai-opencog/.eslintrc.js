@@ -2,7 +2,7 @@ module.exports = {
   parser: '@typescript-eslint/parser',
   extends: [
     'eslint:recommended',
-    '@typescript-eslint/recommended'
+    'plugin:@typescript-eslint/recommended'
   ],
   plugins: [
     '@typescript-eslint'
@@ -33,6 +33,5 @@ module.exports = {
     'lib/**/*',
     'node_modules/**/*',
     '*.js',
-    'create-stubs.js'
   ]
 };

@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { withTheiaMocks } from './theia-mocks';
 import { Container } from '@theia/core/shared/inversify';
 import { expect } from 'chai';
 import { PatternRecognitionAgent } from '../browser/pattern-recognition-agent';
@@ -33,7 +34,7 @@ describe('Phase 2 Cognitive Services Integration', () => {
     let realTimeAnalyzer: RealTimeCodeAnalyzer;
 
     beforeEach(() => {
-        container = new Container();
+        container = withTheiaMocks(new Container());
         
         // Mock OpenCog service
         mockOpenCogService = {

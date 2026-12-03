@@ -272,4 +272,114 @@ export class FrontendOpenCogService implements OpenCogService {
     getKnowledgeManagementService(): any {
         return this.openCogService.getKnowledgeManagementService();
     }
+
+    // Delegates for the remaining OpenCogService operations
+
+    processTensor3D(...args: Parameters<OpenCogService['processTensor3D']>): ReturnType<OpenCogService['processTensor3D']> {
+        return (this.openCogService.processTensor3D as any)(...args);
+    }
+
+    performTensor3DOperation(...args: Parameters<OpenCogService['performTensor3DOperation']>): ReturnType<OpenCogService['performTensor3DOperation']> {
+        return (this.openCogService.performTensor3DOperation as any)(...args);
+    }
+
+    fuseTensor3DData(...args: Parameters<OpenCogService['fuseTensor3DData']>): ReturnType<OpenCogService['fuseTensor3DData']> {
+        return (this.openCogService.fuseTensor3DData as any)(...args);
+    }
+
+    trainAdvancedModel(...args: Parameters<OpenCogService['trainAdvancedModel']>): ReturnType<OpenCogService['trainAdvancedModel']> {
+        return (this.openCogService.trainAdvancedModel as any)(...args);
+    }
+
+    predictWithAdvancedModel(...args: Parameters<OpenCogService['predictWithAdvancedModel']>): ReturnType<OpenCogService['predictWithAdvancedModel']> {
+        return (this.openCogService.predictWithAdvancedModel as any)(...args);
+    }
+
+    updateAdvancedModel(...args: Parameters<OpenCogService['updateAdvancedModel']>): ReturnType<OpenCogService['updateAdvancedModel']> {
+        return (this.openCogService.updateAdvancedModel as any)(...args);
+    }
+
+    createNeuralNetwork(...args: Parameters<OpenCogService['createNeuralNetwork']>): ReturnType<OpenCogService['createNeuralNetwork']> {
+        return (this.openCogService.createNeuralNetwork as any)(...args);
+    }
+
+    trainNeuralNetwork(...args: Parameters<OpenCogService['trainNeuralNetwork']>): ReturnType<OpenCogService['trainNeuralNetwork']> {
+        return (this.openCogService.trainNeuralNetwork as any)(...args);
+    }
+
+    evaluateNeuralNetwork(...args: Parameters<OpenCogService['evaluateNeuralNetwork']>): ReturnType<OpenCogService['evaluateNeuralNetwork']> {
+        return (this.openCogService.evaluateNeuralNetwork as any)(...args);
+    }
+
+    initializeMetaLearning(...args: Parameters<OpenCogService['initializeMetaLearning']>): ReturnType<OpenCogService['initializeMetaLearning']> {
+        return (this.openCogService.initializeMetaLearning as any)(...args);
+    }
+
+    metaLearn(...args: Parameters<OpenCogService['metaLearn']>): ReturnType<OpenCogService['metaLearn']> {
+        return (this.openCogService.metaLearn as any)(...args);
+    }
+
+    adaptToNewTask(...args: Parameters<OpenCogService['adaptToNewTask']>): ReturnType<OpenCogService['adaptToNewTask']> {
+        return (this.openCogService.adaptToNewTask as any)(...args);
+    }
+
+    initializeTransferLearning(...args: Parameters<OpenCogService['initializeTransferLearning']>): ReturnType<OpenCogService['initializeTransferLearning']> {
+        return (this.openCogService.initializeTransferLearning as any)(...args);
+    }
+
+    performTransferLearning(...args: Parameters<OpenCogService['performTransferLearning']>): ReturnType<OpenCogService['performTransferLearning']> {
+        return (this.openCogService.performTransferLearning as any)(...args);
+    }
+
+    createEnsemble(...args: Parameters<OpenCogService['createEnsemble']>): ReturnType<OpenCogService['createEnsemble']> {
+        return (this.openCogService.createEnsemble as any)(...args);
+    }
+
+    trainEnsemble(...args: Parameters<OpenCogService['trainEnsemble']>): ReturnType<OpenCogService['trainEnsemble']> {
+        return (this.openCogService.trainEnsemble as any)(...args);
+    }
+
+    ensemblePredict(...args: Parameters<OpenCogService['ensemblePredict']>): ReturnType<OpenCogService['ensemblePredict']> {
+        return (this.openCogService.ensemblePredict as any)(...args);
+    }
+
+    initializeOnlineLearning(...args: Parameters<OpenCogService['initializeOnlineLearning']>): ReturnType<OpenCogService['initializeOnlineLearning']> {
+        return (this.openCogService.initializeOnlineLearning as any)(...args);
+    }
+
+    onlineUpdate(...args: Parameters<OpenCogService['onlineUpdate']>): ReturnType<OpenCogService['onlineUpdate']> {
+        return (this.openCogService.onlineUpdate as any)(...args);
+    }
+
+    getOnlineLearningStats(...args: Parameters<OpenCogService['getOnlineLearningStats']>): ReturnType<OpenCogService['getOnlineLearningStats']> {
+        return (this.openCogService.getOnlineLearningStats as any)(...args);
+    }
+
+    initializeActiveLearning(...args: Parameters<OpenCogService['initializeActiveLearning']>): ReturnType<OpenCogService['initializeActiveLearning']> {
+        return (this.openCogService.initializeActiveLearning as any)(...args);
+    }
+
+    queryForLabels(...args: Parameters<OpenCogService['queryForLabels']>): ReturnType<OpenCogService['queryForLabels']> {
+        return (this.openCogService.queryForLabels as any)(...args);
+    }
+
+    updateWithActiveLabels(...args: Parameters<OpenCogService['updateWithActiveLabels']>): ReturnType<OpenCogService['updateWithActiveLabels']> {
+        return (this.openCogService.updateWithActiveLabels as any)(...args);
+    }
+
+    getAdvancedLearningModel(...args: Parameters<OpenCogService['getAdvancedLearningModel']>): ReturnType<OpenCogService['getAdvancedLearningModel']> {
+        return (this.openCogService.getAdvancedLearningModel as any)(...args);
+    }
+
+    listAdvancedLearningModels(...args: Parameters<OpenCogService['listAdvancedLearningModels']>): ReturnType<OpenCogService['listAdvancedLearningModels']> {
+        return (this.openCogService.listAdvancedLearningModels as any)(...args);
+    }
+
+    deleteAdvancedLearningModel(...args: Parameters<OpenCogService['deleteAdvancedLearningModel']>): ReturnType<OpenCogService['deleteAdvancedLearningModel']> {
+        return (this.openCogService.deleteAdvancedLearningModel as any)(...args);
+    }
+
+    getAdvancedLearningStats(...args: Parameters<OpenCogService['getAdvancedLearningStats']>): ReturnType<OpenCogService['getAdvancedLearningStats']> {
+        return (this.openCogService.getAdvancedLearningStats as any)(...args);
+    }
 }

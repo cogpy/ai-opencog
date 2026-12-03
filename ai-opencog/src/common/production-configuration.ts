@@ -7,7 +7,9 @@
  */
 
 import { injectable, inject } from '@theia/core/shared/inversify';
-import { PreferenceService } from '@theia/core/lib/browser';
+// Deep import: the '@theia/core/lib/browser' barrel touches the DOM on load, and this
+// file is re-exported from '../common', which the backend module imports.
+import { PreferenceService } from '@theia/core/lib/browser/preferences/preference-service';
 
 export interface ProductionConfig {
     environment: 'development' | 'staging' | 'production';

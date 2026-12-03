@@ -15,7 +15,8 @@
 // *****************************************************************************
 
 import { injectable, inject } from '@theia/core/shared/inversify';
-import { Agent, LanguageModelRequirement } from '@theia/ai-core/lib/common/agent';
+import { Agent } from '@theia/ai-core/lib/common/agent';
+import { LanguageModelRequirement } from '@theia/ai-core/lib/common/language-model';
 import { OpenCogService } from '../common/opencog-service';
 import { PatternInput, PatternResult, Atom } from '../common/opencog-types';
 

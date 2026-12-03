@@ -9,6 +9,7 @@
  */
 
 import { injectable } from '@theia/core/shared/inversify';
+import { telemetry } from './telemetry';
 
 export interface CacheEntry {
     data: any;
@@ -28,6 +29,8 @@ export class CognitiveCache {
     private readonly maxSize: number = 1000;
     private readonly cleanupInterval: number = 60000; // 1 minute cleanup interval
     private cleanupTimer?: NodeJS.Timeout;
+    private hits = 0;
+    private misses = 0;
 
     constructor() {
         this.startCleanupTimer();
@@ -41,6 +44,8 @@ export class CognitiveCache {
         if (entry && !this.isExpired(entry)) {
             entry.accessCount++;
             entry.lastAccessed = Date.now();
+            this.hits++;
+            telemetry.recordCache(true);
             return entry.data;
         }
         
@@ -48,6 +53,8 @@ export class CognitiveCache {
         if (entry) {
             this.cache.delete(key);
         }
+        this.misses++;
+        telemetry.recordCache(false);
         
         return null;
     }
@@ -111,13 +118,56 @@ export class CognitiveCache {
     /**
      * Clean up expired entries
      */
-    private cleanupExpiredEntries(): void {
+    private cleanupExpiredEntries(): number {
         const now = Date.now();
+        let removed = 0;
         for (const [key, entry] of this.cache.entries()) {
             if (now > entry.expiry) {
                 this.cache.delete(key);
+                removed++;
             }
         }
+        return removed;
+    }
+
+    private entryBytes(key: string, entry: CacheEntry): number {
+        try {
+            // UTF-16: two bytes a character of the key and of the serialised value.
+            return (key.length + (JSON.stringify(entry.data)?.length ?? 0)) * 2;
+        } catch {
+            return key.length * 2;
+        }
+    }
+
+    /** The bytes the cache holds, from the serialised size of each entry. */
+    estimateBytes(): number {
+        let bytes = 0;
+        for (const [key, entry] of this.cache.entries()) {
+            bytes += this.entryBytes(key, entry);
+        }
+        return bytes;
+    }
+
+    /**
+     * Free memory: expired entries first, then the least recently used, until at
+     * least `targetBytes` are freed. A target of 0 removes only what has expired.
+     */
+    reclaim(targetBytes: number): { itemsRemoved: number; bytesFreed: number } {
+        const before = this.estimateBytes();
+        let itemsRemoved = this.cleanupExpiredEntries();
+        let bytesFreed = before - this.estimateBytes();
+        if (bytesFreed < targetBytes) {
+            const byAge = Array.from(this.cache.entries()).sort((a, b) => a[1].lastAccessed - b[1].lastAccessed);
+            for (const [key, entry] of byAge) {
+                if (bytesFreed >= targetBytes) {
+                    break;
+                }
+                bytesFreed += this.entryBytes(key, entry);
+                this.cache.delete(key);
+                itemsRemoved++;
+            }
+        }
+        return { itemsRemoved, bytesFreed };
     }
 
     /**
@@ -134,6 +184,8 @@ export class CognitiveCache {
         size: number;
         maxSize: number;
         hitRate: number;
+        /** Lookups made so far; the hit rate means nothing while this is 0. */
+        lookups: number;
         entries: Array<{ key: string; accessCount: number; age: number; }>;
     } {
         const now = Date.now();
@@ -143,13 +195,15 @@ export class CognitiveCache {
             age: now - entry.timestamp
         }));
 
-        const totalAccesses = entries.reduce((sum, entry) => sum + entry.accessCount, 0);
-        const hitRate = totalAccesses > 0 ? totalAccesses / (totalAccesses + this.cache.size) : 0;
+        // The share of lookups that found a live entry; 0 before any lookup.
+        const lookups = this.hits + this.misses;
+        const hitRate = lookups > 0 ? this.hits / lookups : 0;
 
         return {
             size: this.cache.size,
             maxSize: this.maxSize,
             hitRate,
+            lookups,
             entries
         };
     }

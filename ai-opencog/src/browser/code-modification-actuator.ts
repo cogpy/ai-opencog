@@ -18,7 +18,7 @@ import { injectable, inject } from '@theia/core/shared/inversify';
 import { EditorManager } from '@theia/editor/lib/browser/editor-manager';
 import { FileService } from '@theia/filesystem/lib/browser/file-service';
 import { MonacoEditor } from '@theia/monaco/lib/browser/monaco-editor';
-import { Workspace } from '@theia/workspace/lib/browser/workspace-service';
+import { WorkspaceService } from '@theia/workspace/lib/browser/workspace-service';
 import { RefactoringOperation, ActuatorResult, Actuator } from '../common/sensor-motor-types';
 import URI from '@theia/core/lib/common/uri';
 import * as monaco from '@theia/monaco-editor-core';
@@ -32,7 +32,7 @@ export class CodeModificationActuator implements Actuator {
     constructor(
         @inject(EditorManager) private readonly editorManager: EditorManager,
         @inject(FileService) private readonly fileService: FileService,
-        @inject(Workspace) private readonly workspace: Workspace
+        @inject(WorkspaceService) private readonly workspace: WorkspaceService
     ) {}
 
     async execute(parameters: RefactoringOperation): Promise<ActuatorResult> {

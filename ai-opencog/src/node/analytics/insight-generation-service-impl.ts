@@ -14,9 +14,10 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
-import { injectable, inject } from '@theia/core/shared/inversify';
+import { injectable, inject, optional } from '@theia/core/shared/inversify';
 import { InsightGenerationService, GeneratedInsight } from '../../common/analytics';
 import { CodeAnalyticsService } from '../../common/analytics/code-analytics-service';
+import { WorkspaceServer } from '@theia/workspace/lib/common';
 import { CognitiveAnalyticsService } from '../../common/analytics/cognitive-analytics-service';
 
 /**
@@ -29,10 +30,37 @@ export class InsightGenerationServiceImpl implements InsightGenerationService {
     private insightFeedback: Map<string, { helpful: boolean; comment?: string }[]> = new Map();
     private acknowledgedInsights: Set<string> = new Set();
 
+    private workspaceRoot: string | undefined;
+
     constructor(
         @inject(CodeAnalyticsService) private readonly codeAnalytics: CodeAnalyticsService,
-        @inject(CognitiveAnalyticsService) private readonly cognitiveAnalytics: CognitiveAnalyticsService
+        @inject(CognitiveAnalyticsService) private readonly cognitiveAnalytics: CognitiveAnalyticsService,
+        @inject(WorkspaceServer) @optional() private readonly workspaceServer?: WorkspaceServer
     ) {}
+
+    /** Name the workspace the code insights are about; otherwise the most recently used one is taken. */
+    setWorkspaceRoot(root: string | undefined): void {
+        this.workspaceRoot = root;
+    }
+
+    /**
+     * The workspace to analyse: the one set explicitly, else the workspace the IDE
+     * last opened, else the directory the backend runs in.
+     */
+    private async root(): Promise<string> {
+        if (this.workspaceRoot) {
+            return this.workspaceRoot;
+        }
+        try {
+            const recent = await this.workspaceServer?.getMostRecentlyUsedWorkspace();
+            if (recent) {
+                return recent;
+            }
+        } catch {
+            // No workspace server answer: fall through to the working directory.
+        }
+        return process.cwd();
+    }
 
     async generateInsights(): Promise<GeneratedInsight[]> {
         const insights: GeneratedInsight[] = [];
@@ -160,9 +188,7 @@ export class InsightGenerationServiceImpl implements InsightGenerationService {
         }
 
         // Check for performance bottlenecks
-        // Note: This would normally take a workspace root parameter
-        // For now, using a placeholder
-        const bottlenecks = await this.codeAnalytics.predictPerformanceBottlenecks('/workspace');
+        const bottlenecks = await this.codeAnalytics.predictPerformanceBottlenecks(await this.root());
         
         if (bottlenecks.length > 0) {
             const criticalBottlenecks = bottlenecks.filter(b => b.severity === 'critical' || b.severity === 'high');
@@ -190,7 +216,7 @@ export class InsightGenerationServiceImpl implements InsightGenerationService {
         const insights: GeneratedInsight[] = [];
 
         // Analyze technical debt
-        const debtAnalysis = await this.codeAnalytics.analyzeTechnicalDebt('/workspace');
+        const debtAnalysis = await this.codeAnalytics.analyzeTechnicalDebt(await this.root());
 
         if (debtAnalysis.totalDebt > 40) {
             insights.push({
@@ -230,7 +256,7 @@ export class InsightGenerationServiceImpl implements InsightGenerationService {
         const insights: GeneratedInsight[] = [];
 
         // Analyze refactoring opportunities
-        const refactoringOps = await this.codeAnalytics.identifyRefactoringOpportunities('/workspace');
+        const refactoringOps = await this.codeAnalytics.identifyRefactoringOpportunities(await this.root());
         
         const highPriorityOps = refactoringOps.filter(op => op.priority === 'high');
         
@@ -262,7 +288,7 @@ export class InsightGenerationServiceImpl implements InsightGenerationService {
         const insights: GeneratedInsight[] = [];
 
         // Analyze security risks
-        const securityRisks = await this.codeAnalytics.assessSecurityRisks('/workspace');
+        const securityRisks = await this.codeAnalytics.assessSecurityRisks(await this.root());
 
         if (securityRisks.riskLevel === 'critical' || securityRisks.riskLevel === 'high') {
             insights.push({
@@ -285,8 +311,7 @@ export class InsightGenerationServiceImpl implements InsightGenerationService {
     private async generateCollaborationInsights(): Promise<GeneratedInsight[]> {
         const insights: GeneratedInsight[] = [];
 
-        // This would integrate with team collaboration metrics
-        // Placeholder for now
+        // Nothing here measures collaboration (reviews, shared sessions), so no insight is offered.
         
         return insights;
     }

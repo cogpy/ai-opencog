@@ -12,7 +12,8 @@
     "sourceMap": false,
     "composite": false,
     "lib": [
-      "ES2022"
+      "ES2022",
+      "dom"
     ],
     "target": "ES2022",
     "module": "commonjs",
@@ -23,14 +24,14 @@
   },
   "include": [
     "src/common/**/*",
-    "src/node/**/*"
+    "src/node/**/*",
+    "src/browser/**/*"
   ],
   "exclude": [
     "node_modules",
     "lib",
     "**/*.spec.ts",
     "**/*.test.ts",
-    "src/browser/**/*",
     "src/test/**/*"
   ]
 }

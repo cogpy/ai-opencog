@@ -42,7 +42,7 @@ function validateCheck(description, condition, details = '') {
 // Check 1: Resource Manager Thresholds
 console.log('📊 Validating Resource Manager Configuration...');
 try {
-    const resourceManagerPath = path.join(__dirname, 'src/common/resource-manager.ts');
+    const resourceManagerPath = path.join(__dirname, '..', 'src/common/resource-manager.ts');
     const resourceManagerContent = fs.readFileSync(resourceManagerPath, 'utf8');
     
     // Check memory threshold
@@ -84,7 +84,7 @@ try {
 // Check 2: System Integration Service
 console.log('\n🔗 Validating System Integration Service...');
 try {
-    const systemIntegrationPath = path.join(__dirname, 'src/node/system-integration-service.ts');
+    const systemIntegrationPath = path.join(__dirname, '..', 'src/node/system-integration-service.ts');
     const systemIntegrationContent = fs.readFileSync(systemIntegrationPath, 'utf8');
     
     // Check 500MB memory health calculation
@@ -109,7 +109,7 @@ try {
 // Check 3: Production Optimization Service
 console.log('\n🏭 Validating Production Optimization Service...');
 try {
-    const productionServicePath = path.join(__dirname, 'src/node/production-optimization-service-impl.ts');
+    const productionServicePath = path.join(__dirname, '..', 'src/node/production-optimization-service-impl.ts');
     const productionServiceContent = fs.readFileSync(productionServicePath, 'utf8');
     
     // Check response time generation is under 100ms
@@ -177,7 +177,7 @@ try {
 // Check 6: Test Coverage for Resource Requirements
 console.log('\n🧪 Validating Test Coverage...');
 try {
-    const testPath = path.join(__dirname, 'src/test/resource-requirements-validation.spec.ts');
+    const testPath = path.join(__dirname, '..', 'src/test/resource-requirements-validation.spec.ts');
     const testContent = fs.readFileSync(testPath, 'utf8');
     
     validateCheck(

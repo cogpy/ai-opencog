@@ -15,7 +15,7 @@
 // *****************************************************************************
 
 import { injectable, inject } from '@theia/core/shared/inversify';
-import { RpcProxy } from '@theia/core/lib/common/rpc-proxy';
+import { WebSocketConnectionProvider } from '@theia/core/lib/browser/messaging';
 import {
     AdvancedLearningService,
     ADVANCED_LEARNING_SERVICE_PATH
@@ -35,10 +35,10 @@ import {
 @injectable()
 export class FrontendAdvancedLearningService implements AdvancedLearningService {
 
-    private readonly proxy: RpcProxy<AdvancedLearningService>;
+    private readonly proxy: AdvancedLearningService;
 
-    constructor() {
-        this.proxy = RpcProxy.createProxy<AdvancedLearningService>(ADVANCED_LEARNING_SERVICE_PATH);
+    constructor(@inject(WebSocketConnectionProvider) connectionProvider: WebSocketConnectionProvider) {
+        this.proxy = connectionProvider.createProxy<AdvancedLearningService>(ADVANCED_LEARNING_SERVICE_PATH);
     }
 
     async createAdvancedModel(type: AdvancedLearningType, config: any): Promise<AdvancedLearningModel> {

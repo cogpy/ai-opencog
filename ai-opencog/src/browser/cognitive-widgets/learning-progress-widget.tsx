@@ -94,86 +94,129 @@ export class LearningProgressWidget extends BaseWidget {
         }, 30000); // Update every 30 seconds
     }
 
+    /** The user whose behaviour patterns and adaptations are shown. */
+    protected userId = 'default-user';
+    protected static readonly ADAPTATION_DOMAINS = ['code_completion', 'debugging', 'navigation', 'refactoring', 'transfer_learning'];
+
+    protected ago(timestamp: number | undefined): string {
+        if (!timestamp) {
+            return 'unknown';
+        }
+        const seconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000));
+        if (seconds < 60) { return `${seconds} second${seconds === 1 ? '' : 's'} ago`; }
+        const minutes = Math.round(seconds / 60);
+        if (minutes < 60) { return `${minutes} minute${minutes === 1 ? '' : 's'} ago`; }
+        const hours = Math.round(minutes / 60);
+        if (hours < 48) { return `${hours} hour${hours === 1 ? '' : 's'} ago`; }
+        return `${Math.round(hours / 24)} days ago`;
+    }
+
+    /**
+     * Everything shown comes from the cognitive service: its learning models and
+     * their measured accuracy, the behaviour patterns it has found for the user,
+     * the adaptation strategies it holds, and its own counts. What it has not
+     * learned is not shown.
+     */
     protected async refreshLearningData(): Promise<void> {
         try {
-            // Simulate getting learning progress data from cognitive services
+            const service = this.openCogService;
+            const or = <T,>(promise: Promise<T>, fallback: T): Promise<T> => promise.catch(error => {
+                console.warn('Learning progress: a service call failed:', error);
+                return fallback;
+            });
+            const [stats, models, advancedModels, patterns, strategies] = await Promise.all([
+                or(service.getLearningStats(), { totalLearningRecords: 0, modelAccuracy: {}, userAdaptations: 0, behaviorPatterns: 0 }),
+                or(service.listLearningModels(), []),
+                or(service.listAdvancedLearningModels(), []),
+                or(service.getUserBehaviorPatterns(this.userId), []),
+                Promise.all(LearningProgressWidget.ADAPTATION_DOMAINS.map(domain => or(service.getAdaptationStrategy(this.userId, domain), undefined)))
+            ]);
+
+            const learningAreas: LearningProgressData['learningAreas'] = [];
+            const timed: Array<{ time: number; entry: LearningProgressData['recentLearnings'][number] }> = [];
+            const accuracies: number[] = [];
+
+            for (const model of models) {
+                if (typeof model.accuracy === 'number') {
+                    accuracies.push(model.accuracy);
+                }
+                learningAreas.push({
+                    name: `${model.type} model`,
+                    progress: Math.round((model.accuracy ?? 0) * 100),
+                    confidence: model.confidence ?? 0,
+                    lastUpdated: this.ago(model.updatedAt),
+                    category: model.type === 'behavioral' ? 'behavior' : model.type === 'personalization' ? 'preferences' : 'coding'
+                });
+                timed.push({ time: model.updatedAt, entry: {
+                    timestamp: this.ago(model.updatedAt),
+                    description: `Updated the ${model.type} model (version ${model.version})`,
+                    impact: 'medium',
+                    category: 'Model'
+                } });
+            }
+            for (const model of advancedModels) {
+                const accuracy = model.performance?.validationAccuracy || model.performance?.trainingAccuracy || 0;
+                if (accuracy > 0) {
+                    accuracies.push(accuracy);
+                }
+                learningAreas.push({
+                    name: `${String(model.type).replace(/_/g, ' ')} (${model.id})`,
+                    progress: Math.round(accuracy * 100),
+                    // How much of the training accuracy holds up on validation data, where both were measured.
+                    confidence: model.performance?.trainingAccuracy
+                        ? Math.min(1, (model.performance.validationAccuracy || 0) / model.performance.trainingAccuracy)
+                        : 0,
+                    lastUpdated: this.ago(model.lastUpdated),
+                    category: 'patterns'
+                });
+                timed.push({ time: model.lastUpdated, entry: {
+                    timestamp: this.ago(model.lastUpdated),
+                    description: `Trained ${String(model.type).replace(/_/g, ' ')} model ${model.id}`,
+                    impact: accuracy >= 0.8 ? 'high' : accuracy >= 0.5 ? 'medium' : 'low',
+                    category: 'Advanced learning'
+                } });
+            }
+            const maxFrequency = Math.max(1, ...patterns.map(pattern => pattern.frequency));
+            for (const pattern of patterns) {
+                timed.push({ time: pattern.lastSeen, entry: {
+                    timestamp: this.ago(pattern.lastSeen),
+                    description: `Behaviour pattern "${pattern.pattern}" seen ${pattern.frequency} time${pattern.frequency === 1 ? '' : 's'}`,
+                    impact: pattern.frequency / maxFrequency > 0.66 ? 'high' : pattern.frequency / maxFrequency > 0.33 ? 'medium' : 'low',
+                    category: 'Behavior'
+                } });
+            }
+            if (patterns.length) {
+                learningAreas.push({
+                    name: 'User Behavior',
+                    progress: Math.round(patterns.reduce((sum, p) => sum + p.confidence, 0) / patterns.length * 100),
+                    confidence: patterns.reduce((sum, p) => sum + p.confidence, 0) / patterns.length,
+                    lastUpdated: this.ago(Math.max(...patterns.map(p => p.lastSeen))),
+                    category: 'behavior'
+                });
+            }
+
+            const held = strategies.filter((strategy): strategy is NonNullable<typeof strategy> => !!strategy);
             this.data = {
-                overallProgress: 75,
-                learningAreas: [
-                    {
-                        name: 'Code Patterns',
-                        progress: 85,
-                        confidence: 0.92,
-                        lastUpdated: '2 minutes ago',
-                        category: 'coding'
-                    },
-                    {
-                        name: 'User Behavior',
-                        progress: 70,
-                        confidence: 0.78,
-                        lastUpdated: '5 minutes ago',
-                        category: 'behavior'
-                    },
-                    {
-                        name: 'Preferences',
-                        progress: 65,
-                        confidence: 0.85,
-                        lastUpdated: '1 minute ago',
-                        category: 'preferences'
-                    },
-                    {
-                        name: 'Development Patterns',
-                        progress: 80,
-                        confidence: 0.88,
-                        lastUpdated: '3 minutes ago',
-                        category: 'patterns'
-                    }
-                ],
-                recentLearnings: [
-                    {
-                        timestamp: '2 minutes ago',
-                        description: 'Learned preference for functional programming style',
-                        impact: 'medium',
-                        category: 'Coding Style'
-                    },
-                    {
-                        timestamp: '5 minutes ago',
-                        description: 'Adapted to frequent refactoring workflow',
-                        impact: 'high',
-                        category: 'Workflow'
-                    },
-                    {
-                        timestamp: '8 minutes ago',
-                        description: 'Recognized pattern in error handling approach',
-                        impact: 'medium',
-                        category: 'Patterns'
-                    }
-                ],
-                adaptationStrategies: [
-                    {
-                        name: 'Code Suggestion Personalization',
-                        description: 'Tailored suggestions based on coding style',
-                        effectiveness: 0.89,
-                        active: true
-                    },
-                    {
-                        name: 'Workflow Optimization',
-                        description: 'Adaptive assistance based on work patterns',
-                        effectiveness: 0.76,
-                        active: true
-                    },
-                    {
-                        name: 'Context-Aware Help',
-                        description: 'Contextual assistance based on current task',
-                        effectiveness: 0.82,
-                        active: false
-                    }
-                ],
+                // The mean of the areas' progress; 0 when nothing has been learned yet.
+                overallProgress: learningAreas.length
+                    ? Math.round(learningAreas.reduce((sum, area) => sum + area.progress, 0) / learningAreas.length)
+                    : 0,
+                learningAreas,
+                recentLearnings: timed.sort((x, y) => (y.time || 0) - (x.time || 0)).slice(0, 10).map(item => item.entry),
+                adaptationStrategies: held.map(strategy => ({
+                    name: strategy.domain.replace(/_/g, ' '),
+                    description: Object.keys(strategy.strategy || {}).length
+                        ? Object.entries(strategy.strategy).slice(0, 4).map(([key, value]) => `${key}: ${typeof value === 'object' ? JSON.stringify(value) : value}`).join(', ')
+                        : 'No parameters recorded',
+                    effectiveness: strategy.effectiveness,
+                    active: true
+                })),
                 learningStats: {
-                    totalInteractions: 1247,
-                    patternsLearned: 38,
-                    adaptationsMade: 156,
-                    accuracyImprovement: 23.5
+                    totalInteractions: stats.totalLearningRecords,
+                    patternsLearned: stats.behaviorPatterns,
+                    adaptationsMade: stats.userAdaptations,
+                    // The mean measured accuracy of the models, in percent; 0 when none has been measured.
+                    accuracyImprovement: accuracies.length ? accuracies.reduce((sum, a) => sum + a, 0) / accuracies.length * 100 : 0
                 }
             };
             this.update();
@@ -243,6 +286,7 @@ export class LearningProgressWidget extends BaseWidget {
                         Learning Areas
                     </h3>
                     <div className='areas-list'>
+                        {this.data.learningAreas.length === 0 && <div className='empty-state'>No models have been trained and no behaviour patterns found yet.</div>}
                         {this.data.learningAreas.map((area, index) => (
                             <div key={index} className='area-item'>
                                 <div className='area-header'>
@@ -275,6 +319,7 @@ export class LearningProgressWidget extends BaseWidget {
                         Recent Learnings
                     </h3>
                     <div className='learnings-list'>
+                        {this.data.recentLearnings.length === 0 && <div className='empty-state'>No learning activity recorded yet.</div>}
                         {this.data.recentLearnings.map((learning, index) => (
                             <div key={index} className={`learning-item impact-${learning.impact}`}>
                                 <div className='learning-timestamp'>{learning.timestamp}</div>
@@ -299,6 +344,7 @@ export class LearningProgressWidget extends BaseWidget {
                         Adaptation Strategies
                     </h3>
                     <div className='strategies-list'>
+                        {this.data.adaptationStrategies.length === 0 && <div className='empty-state'>No adaptation strategies are held for this user.</div>}
                         {this.data.adaptationStrategies.map((strategy, index) => (
                             <div key={index} className='strategy-item'>
                                 <div className='strategy-header'>

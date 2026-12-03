@@ -18,14 +18,14 @@ import { injectable, inject, postConstruct } from '@theia/core/shared/inversify'
 import { Emitter, Event, Disposable, DisposableCollection } from '@theia/core';
 import { EditorManager } from '@theia/editor/lib/browser';
 import { WorkspaceService } from '@theia/workspace/lib/browser';
-import { FileService } from '@theia/filesystem/lib/browser';
+import { FileService } from '@theia/filesystem/lib/browser/file-service';
 import { CommandRegistry } from '@theia/core/lib/common/command';
 import { KeybindingRegistry } from '@theia/core/lib/browser/keybinding';
 import { UserBehaviorLearningAgent } from './user-behavior-learning-agent';
 import { LearningAgent } from './enhanced-learning-agent';
 
 export interface UserInteractionEvent {
-    type: 'editor' | 'command' | 'file' | 'keyboard' | 'workspace';
+    type: 'editor' | 'command' | 'file' | 'keyboard' | 'workspace' | 'session';
     action: string;
     timestamp: number;
     context: Record<string, any>;
@@ -34,8 +34,6 @@ export interface UserInteractionEvent {
     duration?: number;
     success?: boolean;
 }
-
-export const UserBehaviorMonitorService = Symbol('UserBehaviorMonitorService');
 
 /**
  * Service that monitors user interactions across the IDE and feeds data to learning agents
@@ -51,6 +49,9 @@ export class UserBehaviorMonitorService implements Disposable {
     private sessionId: string;
     private userId = 'default-user'; // In real implementation, get from auth service
     private commandStartTimes = new Map<string, number>();
+    /** How often each command has run this session, and the files most recently touched. */
+    private commandCounts = new Map<string, number>();
+    private recentFiles: Array<{ fileName: string; timestamp: number }> = [];
     private lastEditorActivity = Date.now();
     
     constructor(
@@ -117,9 +118,9 @@ export class UserBehaviorMonitorService implements Disposable {
             this.editorManager.onCurrentEditorChanged(editor => {
                 if (editor) {
                     this.emitBehaviorEvent('editor-switch', 'editor', {
-                        fileName: editor.uri.path.base,
-                        fileType: editor.uri.path.ext,
-                        language: editor.document.languageId
+                        fileName: editor.editor.uri.path.base,
+                        fileType: editor.editor.uri.path.ext,
+                        language: editor.editor.document.languageId
                     });
                 }
             })
@@ -130,7 +131,7 @@ export class UserBehaviorMonitorService implements Disposable {
             this.editorManager.onActiveEditorChanged(editor => {
                 if (editor) {
                     this.emitBehaviorEvent('editor-focus', 'editor', {
-                        fileName: editor.uri.path.base,
+                        fileName: editor.editor.uri.path.base,
                         previousActivity: Date.now() - this.lastEditorActivity
                     });
                     this.lastEditorActivity = Date.now();
@@ -139,17 +140,17 @@ export class UserBehaviorMonitorService implements Disposable {
         );
 
         // Monitor text changes (throttled)
-        let textChangeTimeout: NodeJS.Timeout;
+        let textChangeTimeout: ReturnType<typeof setTimeout> | undefined;
         this.disposables.push(
             this.editorManager.onCurrentEditorChanged(editor => {
-                if (editor && editor.document) {
-                    const document = editor.document;
+                if (editor) {
+                    const textEditor = editor.editor;
                     this.disposables.push(
-                        document.onDidChangeContent(e => {
+                        textEditor.onDocumentContentChanged(e => {
                             clearTimeout(textChangeTimeout);
                             textChangeTimeout = setTimeout(() => {
                                 this.emitBehaviorEvent('text-edit', 'editor', {
-                                    fileName: editor.uri.path.base,
+                                    fileName: textEditor.uri.path.base,
                                     changeCount: e.contentChanges.length,
                                     linesChanged: this.countLinesChanged(e.contentChanges)
                                 });
@@ -162,38 +163,26 @@ export class UserBehaviorMonitorService implements Disposable {
     }
 
     private setupCommandMonitoring(): void {
-        // Intercept command execution
-        const originalExecute = this.commandRegistry.executeCommand.bind(this.commandRegistry);
-        this.commandRegistry.executeCommand = async (command: string, ...args: any[]) => {
-            const startTime = Date.now();
-            this.commandStartTimes.set(command, startTime);
-            
-            try {
-                const result = await originalExecute(command, ...args);
-                const duration = Date.now() - startTime;
-                
+        // Theia announces every command before and after it runs. Listening is enough:
+        // replacing CommandRegistry.executeCommand would change command execution for
+        // the whole application and could not be undone on dispose.
+        this.disposables.push(
+            this.commandRegistry.onWillExecuteCommand(event => {
+                this.commandStartTimes.set(event.commandId, Date.now());
+            })
+        );
+        this.disposables.push(
+            this.commandRegistry.onDidExecuteCommand(event => {
+                const startTime = this.commandStartTimes.get(event.commandId);
+                this.commandStartTimes.delete(event.commandId);
+                this.commandCounts.set(event.commandId, (this.commandCounts.get(event.commandId) || 0) + 1);
                 this.emitBehaviorEvent('command-execute', 'command', {
-                    command,
-                    args: args.length,
+                    command: event.commandId,
+                    args: event.args.length,
                     success: true
-                }, duration, true);
-                
-                return result;
-            } catch (error) {
-                const duration = Date.now() - startTime;
-                
-                this.emitBehaviorEvent('command-execute', 'command', {
-                    command,
-                    args: args.length,
-                    error: error instanceof Error ? error.message : 'Unknown error',
-                    success: false
-                }, duration, false);
-                
-                throw error;
-            } finally {
-                this.commandStartTimes.delete(command);
-            }
-        };
+                }, startTime === undefined ? undefined : Date.now() - startTime, true);
+            })
+        );
     }
 
     private setupFileSystemMonitoring(): void {
@@ -205,6 +194,7 @@ export class UserBehaviorMonitorService implements Disposable {
             this.disposables.push(
                 this.fileService.onDidFilesChange(event => {
                     for (const change of event.changes) {
+                        this.noteFileAccess(change.resource.path.base);
                         this.emitBehaviorEvent('file-change', 'file', {
                             uri: change.resource.toString(),
                             type: change.type,
@@ -220,11 +210,11 @@ export class UserBehaviorMonitorService implements Disposable {
     private setupWorkspaceMonitoring(): void {
         // Monitor workspace changes
         this.disposables.push(
-            this.workspaceService.onWorkspaceChanged(workspace => {
-                if (workspace) {
+            this.workspaceService.onWorkspaceChanged(roots => {
+                if (roots.length > 0) {
                     this.emitBehaviorEvent('workspace-change', 'workspace', {
-                        workspacePath: workspace.resource.path.toString(),
-                        isMultiRoot: workspace.isDirectory
+                        workspacePath: roots[0].resource.path.toString(),
+                        isMultiRoot: roots.length > 1
                     });
                 }
             })
@@ -232,10 +222,10 @@ export class UserBehaviorMonitorService implements Disposable {
 
         // Monitor workspace location changes
         this.disposables.push(
-            this.workspaceService.onWorkspaceLocationChanged(locations => {
+            this.workspaceService.onWorkspaceLocationChanged(location => {
                 this.emitBehaviorEvent('workspace-location-change', 'workspace', {
-                    locationCount: locations.length,
-                    locations: locations.map(l => l.toString())
+                    locationCount: location ? 1 : 0,
+                    locations: location ? [location.resource.toString()] : []
                 });
             })
         );
@@ -365,24 +355,20 @@ export class UserBehaviorMonitorService implements Disposable {
         }
     }
 
+    /** The commands run this session and how many times each. Empty until one runs. */
     private getCommandFrequency(): Record<string, number> {
-        // In a real implementation, this would track command usage over time
-        // For now, return a simple mock
-        return {
-            'file.save': 25,
-            'editor.action.formatDocument': 12,
-            'workbench.action.quickOpen': 8
-        };
+        return Object.fromEntries(this.commandCounts);
     }
 
+    private noteFileAccess(fileName: string): void {
+        this.recentFiles = this.recentFiles.filter(entry => entry.fileName !== fileName);
+        this.recentFiles.unshift({ fileName, timestamp: Date.now() });
+        this.recentFiles.length = Math.min(this.recentFiles.length, 20);
+    }
+
+    /** The files changed this session, most recent first. */
     private getRecentFileAccess(): Array<{ fileName: string; timestamp: number }> {
-        // In a real implementation, this would track recent file access
-        // For now, return a simple mock
-        return [
-            { fileName: 'main.ts', timestamp: Date.now() - 60000 },
-            { fileName: 'utils.ts', timestamp: Date.now() - 120000 },
-            { fileName: 'types.ts', timestamp: Date.now() - 180000 }
-        ];
+        return this.recentFiles.slice();
     }
 
     private generateSessionId(): string {

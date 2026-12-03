@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { withTheiaMocks } from '../../test/theia-mocks';
 import { Container } from '@theia/core/shared/inversify';
 import { expect } from 'chai';
 import { CodeIntelligenceWidget } from './code-intelligence-widget';
@@ -32,7 +33,7 @@ describe('Phase 4: Cognitive Visualization Widgets', () => {
     let container: Container;
 
     beforeEach(() => {
-        container = new Container();
+        container = withTheiaMocks(new Container());
         
         // Mock services for testing
         container.bind(OpenCogService).toConstantValue({
@@ -52,6 +53,10 @@ describe('Phase 4: Cognitive Visualization Widgets', () => {
         container.bind(KnowledgeManagementService).toConstantValue({} as any);
         container.bind(EditorManager).toConstantValue({
             onActiveEditorChanged: () => ({ dispose: () => {} }),
+            onCurrentEditorChanged: () => ({ dispose: () => {} }),
+            onCreated: () => ({ dispose: () => {} }),
+            currentEditor: undefined,
+            all: [],
             activeEditor: null
         } as any);
     });
@@ -163,7 +168,7 @@ describe('Phase 4: Cognitive Visualization Widgets', () => {
                 getAnalysisResult: () => null
             };
             
-            container.bind(RealTimeCodeAnalyzer).toConstantValue(mockAnalyzer as any);
+            container.rebind(RealTimeCodeAnalyzer).toConstantValue(mockAnalyzer as any);
             container.bind(CodeIntelligenceWidget).toSelf();
             
             const widget = container.get(CodeIntelligenceWidget);
@@ -173,15 +178,18 @@ describe('Phase 4: Cognitive Visualization Widgets', () => {
 
         it('should connect CognitiveAssistantWidget to editor manager events', () => {
             let editorChangeListener: any = null;
+            // The widget follows the current editor, so that is the event it subscribes to.
             const mockEditorManager = {
-                onActiveEditorChanged: (listener: any) => {
+                onCurrentEditorChanged: (listener: any) => {
                     editorChangeListener = listener;
                     return { dispose: () => {} };
                 },
+                onActiveEditorChanged: () => ({ dispose: () => {} }),
+                currentEditor: undefined,
                 activeEditor: null
             };
             
-            container.bind(EditorManager).toConstantValue(mockEditorManager as any);
+            container.rebind(EditorManager).toConstantValue(mockEditorManager as any);
             container.bind(CognitiveAssistantWidget).toSelf();
             
             const widget = container.get(CognitiveAssistantWidget);
@@ -198,7 +206,7 @@ describe('Phase 4: Cognitive Visualization Widgets', () => {
                 getAnalysisResult: () => null
             };
             
-            container.bind(RealTimeCodeAnalyzer).toConstantValue(mockAnalyzer as any);
+            container.rebind(RealTimeCodeAnalyzer).toConstantValue(mockAnalyzer as any);
             container.bind(CodeIntelligenceWidget).toSelf();
             
             const widget = container.get(CodeIntelligenceWidget);

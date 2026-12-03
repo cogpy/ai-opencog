@@ -142,6 +142,14 @@ export interface CognitivePerformanceMetrics {
     predictionAccuracy: number; // 0-1
     knowledgeGraphSize: number;
     activePatterns: number;
+    /** How many measurements each average above rests on. An average over none is 0 and means "not measured". */
+    samples?: {
+        inferences: number;
+        ratedInferences: number;
+        learningRuns: number;
+        accuracyRuns: number;
+        convergenceRuns: number;
+    };
 }
 
 /**
@@ -155,6 +163,8 @@ export interface ReasoningEngineMetrics {
     successRate: number; // 0-1
     totalInferences: number;
     failedInferences: number;
+    /** Inferences users rated; `accuracy` is the share of these rated helpful. */
+    ratedInferences?: number;
 }
 
 /**
@@ -167,6 +177,9 @@ export interface LearningAlgorithmMetrics {
     trainingTime: number; // milliseconds
     sampleSize: number;
     overfittingRisk: number; // 0-1
+    /** Training runs recorded, and how many of them measured an accuracy. */
+    runs?: number;
+    measuredRuns?: number;
 }
 
 /**
@@ -179,6 +192,8 @@ export interface UserAdaptationMetrics {
     workflowOptimization: number; // percentage improvement
     suggestionAcceptanceRate: number; // 0-1
     userSatisfaction: number; // 0-5
+    /** Pieces of feedback from this user that the figures above rest on. */
+    feedbackCount?: number;
 }
 
 /**

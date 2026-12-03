@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import type { ReasoningQuery, LearningData } from '../common/opencog-types';
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { Agent } from '@theia/ai-core/lib/common/agent';
 import { OpenCogService, KnowledgeManagementService } from '../common';
@@ -463,7 +464,7 @@ export class SpecializedProblemSolvingAgent implements Agent {
 
     private async executeHypothesisDebugging(problem: ProblemContext): Promise<ReasoningSolution> {
         // Generate hypotheses using abductive reasoning
-        const reasoningQuery = {
+        const reasoningQuery: ReasoningQuery = {
             type: 'abductive',
             atoms: [{ type: 'ProblemNode', name: problem.id }],
             context: { domain: problem.domain, approach: 'hypothesis-generation' }
@@ -720,23 +721,26 @@ export class SpecializedProblemSolvingAgent implements Agent {
         solution: ReasoningSolution,
         strategy: ProblemSolvingStrategy
     ): Promise<void> {
-        const learningData = {
+        const learningData: LearningData = {
+            type: 'adaptive',
             input: JSON.stringify({
                 problem: problem.title,
                 domain: problem.domain,
                 complexity: problem.complexity,
                 strategy: strategy.name
             }),
-            output: JSON.stringify({
+            expectedOutput: JSON.stringify({
                 approach: solution.approach,
                 confidence: solution.confidence,
                 qualityScore: solution.learningNotes.find(note => note.includes('quality score'))
             }),
             context: {
-                strategyType: strategy.name,
-                domain: problem.domain,
-                complexity: problem.complexity,
-                specializedApproach: true
+                context: {
+                    strategyType: strategy.name,
+                    domain: problem.domain,
+                    complexity: problem.complexity,
+                    specializedApproach: true
+                }
             },
             feedback: {
                 rating: 5,

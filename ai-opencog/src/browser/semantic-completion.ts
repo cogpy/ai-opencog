@@ -15,10 +15,15 @@
 // *****************************************************************************
 
 import { injectable, inject } from '@theia/core/shared/inversify';
-import { CompletionProvider, CompletionContext, Position } from '@theia/monaco-editor-core/esm/vs/editor/common/languages';
-import { ITextModel } from '@theia/monaco-editor-core/esm/vs/editor/common/model';
-import { CompletionList, CompletionItem, CompletionItemKind } from '@theia/monaco-editor-core/esm/vs/editor/common/languages';
 import * as monaco from '@theia/monaco-editor-core';
+
+type ITextModel = monaco.editor.ITextModel;
+type Position = monaco.Position;
+type CompletionContext = monaco.languages.CompletionContext;
+type CompletionList = monaco.languages.CompletionList;
+type CompletionItem = monaco.languages.CompletionItem;
+const CompletionItemKind = monaco.languages.CompletionItemKind;
+type CompletionItemKind = monaco.languages.CompletionItemKind;
 import { OpenCogService } from '../common/opencog-service';
 import { ReasoningQuery, Atom } from '../common/opencog-types';
 

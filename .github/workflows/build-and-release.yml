@@ -53,7 +53,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '20'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Setup package directory
@@ -72,92 +72,29 @@ jobs:
           echo "name=$NAME" >> $GITHUB_OUTPUT
           echo "Package: $NAME@$VERSION"
 
-      - name: Install build dependencies
+      # The real Theia packages, from the lockfile. The package used to be compiled
+      # against hand-written stub typings with compiler errors ignored, which is how
+      # a frontend that matched no real Theia API went unnoticed.
+      - name: Install dependencies
         run: |
           cd ai-opencog
-          # Install only what we need for building
-          npm install --save-dev @types/node typescript
-          # Don't fail on peer dependency warnings
-          npm install --legacy-peer-deps || true
+          npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Create stub dependencies for build
+      - name: Build package
         run: |
           cd ai-opencog
-          # Create minimal stub implementations to allow compilation
-          mkdir -p node_modules/@theia/{core,editor,filesystem,monaco,workspace,variable-resolver,ai-chat,ai-core}
-          mkdir -p node_modules/@theia/core/{shared,lib/common}
-          mkdir -p node_modules/@theia/editor/lib/browser
-          mkdir -p node_modules/@theia/filesystem/lib/common
-          mkdir -p node_modules/@theia/monaco/lib/browser
-          mkdir -p node_modules/@theia/workspace/lib/browser
-          mkdir -p node_modules/@theia/variable-resolver/lib
-          mkdir -p node_modules/@theia/navigator/lib/browser
-          mkdir -p node_modules/@theia/terminal/lib/browser/base
-          mkdir -p node_modules/@theia/task/lib/browser
-          mkdir -p node_modules/@theia/debug/lib/browser
-          
-          # Create stub package.json files
-          for dir in core editor filesystem monaco workspace variable-resolver ai-chat ai-core navigator terminal task debug; do
-            echo '{"name": "@theia/'$dir'", "version": "1.64.1", "main": "index.js"}' > node_modules/@theia/$dir/package.json
-          done
-          
-          # Create minimal stub TypeScript declarations
-          cat > node_modules/@theia/core/shared/inversify.d.ts << 'EOF'
-          export declare function injectable<T>(target: T): T;
-          export declare function inject(token: any): (target: any, propertyKey: string | symbol | undefined, parameterIndex: number) => void;
-          EOF
-          
-          cat > node_modules/@theia/core/lib/common/disposable.d.ts << 'EOF'
-          export interface Disposable {
-            dispose(): void;
-          }
-          export class DisposableCollection implements Disposable {
-            dispose(): void;
-          }
-          EOF
-          
-          # Create other stub declarations
-          for module in editor/lib/browser/editor-manager filesystem/lib/common/filesystem monaco/lib/browser/monaco-editor workspace/lib/browser/workspace-service variable-resolver/lib/variable-resolver navigator/lib/browser/navigator-contribution terminal/lib/browser/base/terminal-service task/lib/browser/task-service debug/lib/browser/debug-service; do
-            mkdir -p "node_modules/@theia/$(dirname $module)"
-            echo "export class $(basename $module | sed 's/-/_/g' | sed 's/service/Service/g' | sed 's/manager/Manager/g' | sed 's/contribution/Contribution/g' | sed 's/resolver/Resolver/g') {}" > "node_modules/@theia/$module.d.ts"
-          done
+          npm run build
+          test -f lib/browser/ai-opencog-frontend-module.js
+          test -f lib/node/ai-opencog-backend-module.js
 
-      - name: Build package with stub dependencies
+      - name: Test package
         run: |
           cd ai-opencog
-          # Update tsconfig for more lenient compilation
-          cat > tsconfig.build.json << 'EOF'
-          {
-            "extends": "./tsconfig.json",
-            "compilerOptions": {
-              "skipLibCheck": true,
-              "noImplicitAny": false,
-              "strict": false,
-              "declaration": true,
-              "declarationMap": false,
-              "sourceMap": false
-            }
-          }
-          EOF
-          
-          # Build with lenient settings
-          npx tsc -p tsconfig.build.json || echo "Build completed with some warnings"
-          
-          # Verify lib directory was created
-          if [ -d "lib" ]; then
-            echo "Build successful - lib directory created"
-            find lib -name "*.js" | wc -l
-          else
-            echo "Build failed - no lib directory"
-            exit 1
-          fi
+          npm test
 
       - name: Prepare package for release
         run: |
           cd ai-opencog
-          # Clean up node_modules stub files before packaging
-          rm -rf node_modules
-          
           # Create package artifact
           mkdir -p ../release-artifacts
           
@@ -239,7 +176,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '20'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Download build artifacts
@@ -291,9 +228,16 @@ jobs:
   test:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        node-version: [16, 18, 20]
+        # Node 20 or later: the spec suite loads Theia's browser modules under Node, and
+        # Theia's CommonJS code requires an ES-module-only dependency (p-queue), which
+        # Node 18 cannot do. Node 18 is also past its end of life.
+        node-version: [20, 22]
+    defaults:
+      run:
+        working-directory: ai-opencog
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -302,16 +246,16 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: ai-opencog/package-lock.json
 
-      - name: Test package installation
-        run: |
-          cd ai-opencog
-          echo "Testing on ${{ matrix.os }} with Node.js ${{ matrix.node-version }}"
-          node --version
-          npm --version
-          
-          # Test that package.json is valid
-          node -e "console.log('Package name:', require('./package.json').name)"
-          
-          # Test TypeScript compilation setup
-          npx tsc --version
+      # This job used to run a bare `npx tsc --version`, which with nothing installed
+      # fetches the unrelated `tsc` package and fails. It builds and tests the package now.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm test

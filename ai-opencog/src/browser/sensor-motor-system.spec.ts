@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { withTheiaMocks } from '../test/theia-mocks';
 import { expect } from 'chai';
 import { Container } from '@theia/core/shared/inversify';
 import { OpenCogService } from '../common/opencog-service';
@@ -32,7 +33,7 @@ describe('Phase 4 Sensor-Motor System', () => {
     let sensorMotorService: SensorMotorService;
 
     beforeEach(() => {
-        container = new Container();
+        container = withTheiaMocks(new Container());
         
         // Mock OpenCog service
         mockOpenCogService = {
@@ -283,7 +284,7 @@ describe('Phase 4 Sensor-Motor System', () => {
         it('should manage cache', async () => {
             const result = await actuator.execute({
                 action: 'manage-cache',
-                action: 'optimize',
+                operation: 'optimize',
                 sizeLimit: 100
             });
             

@@ -15,9 +15,8 @@
 // *****************************************************************************
 
 import { inject, injectable } from '@theia/core/shared/inversify';
-import { ToolInvocationContribution, ToolRequest } from '@theia/ai-core';
+import { ToolInvocationRegistry, ToolRequest } from '@theia/ai-core';
 import { OpenCogService } from '../common/opencog-service';
-import { AtomSpaceService } from '../node/atomspace-service';
 import { KnowledgeManagementService } from '../common/knowledge-management-service';
 
 /**
@@ -25,15 +24,53 @@ import { KnowledgeManagementService } from '../common/knowledge-management-servi
  * Demonstrates the tool registry integration pattern identified in the analysis.
  */
 @injectable()
-export class OpenCogToolContribution implements ToolInvocationContribution {
+export class OpenCogToolContribution {
     @inject(OpenCogService)
     protected readonly openCogService: OpenCogService;
 
-    @inject(AtomSpaceService)
-    protected readonly atomSpaceService: AtomSpaceService;
+    @inject(ToolInvocationRegistry)
+    protected readonly toolRegistry: ToolInvocationRegistry;
 
     @inject(KnowledgeManagementService)
     protected readonly knowledgeService: KnowledgeManagementService;
+
+    /**
+     * Register every OpenCog tool with Theia's tool invocation registry.
+     * Language models pass tool arguments as a JSON string, so each handler
+     * is wrapped to parse it before the tool's own logic runs.
+     */
+    registerTools(): void {
+        for (const tool of this.getTools()) {
+            const handler = tool.handler as (parameters: any, ctx?: unknown) => Promise<any>;
+            this.toolRegistry.registerTool({
+                ...tool,
+                providerName: 'opencog',
+                handler: (args, ctx) => handler(typeof args === 'string' ? JSON.parse(args || '{}') : args, ctx)
+            });
+        }
+    }
+
+    /** Remove every tool this contribution registered. */
+    unregisterTools(): void {
+        this.toolRegistry.unregisterAllTools('opencog');
+    }
+
+    /**
+     * Knowledge extraction composed from the services that exist: pattern
+     * recognition over the content, and a search of the knowledge graphs.
+     */
+    protected async extractKnowledge(content: string, options: { domain?: string; [key: string]: any } = {}): Promise<{
+        concepts: any[]; relationships: any[]; patterns: any[]; confidence: number;
+    }> {
+        const [patterns, concepts] = await Promise.all([
+            this.openCogService.recognizePatterns({ data: content, scope: 'comprehensive' }),
+            this.knowledgeService.searchAtoms(content, options.domain ? { domains: [options.domain] } : undefined)
+        ]);
+        const confidence = patterns.length
+            ? patterns.reduce((sum, p) => sum + (p.confidence || 0), 0) / patterns.length
+            : 0;
+        return { concepts, relationships: [], patterns, confidence };
+    }
 
     getTools(): ToolRequest[] {
         return [
@@ -94,7 +131,7 @@ export class OpenCogToolContribution implements ToolInvocationContribution {
             },
             handler: async (parameters: any) => {
                 try {
-                    const atoms = await this.atomSpaceService.queryAtoms(parameters.pattern);
+                    const atoms = await this.openCogService.queryAtoms(parameters.pattern);
                     
                     // Apply context filtering if provided
                     let filteredAtoms = atoms;
@@ -186,7 +223,7 @@ export class OpenCogToolContribution implements ToolInvocationContribution {
                     });
 
                     return {
-                        result: result.result,
+                        result: result.conclusion,
                         confidence: result.confidence,
                         explanation: result.explanation,
                         reasoningType: parameters.reasoningType,
@@ -464,7 +501,7 @@ export class OpenCogToolContribution implements ToolInvocationContribution {
             },
             handler: async (parameters: any) => {
                 try {
-                    const result = await this.knowledgeService.extractKnowledge(
+                    const result = await this.extractKnowledge(
                         parameters.source.content,
                         {
                             sourceType: parameters.source.type,
@@ -530,7 +567,7 @@ export class OpenCogToolContribution implements ToolInvocationContribution {
                             type: 'deductive',
                             context: parameters.context
                         }),
-                        this.knowledgeService.extractKnowledge(parameters.input, {
+                        this.extractKnowledge(parameters.input, {
                             sourceType: 'text',
                             extractionType: 'comprehensive'
                         })

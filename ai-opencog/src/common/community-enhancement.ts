@@ -36,6 +36,8 @@ export interface CommunityContribution {
     reviewComments: string[];
     downloadCount?: number;
     rating?: number;
+    /** The files submitted with the contribution, as text. */
+    files?: Array<{ name: string; size: number; content: string }>;
 }
 
 export interface ReleaseInfo {
@@ -115,6 +117,15 @@ export class CommunityEnhancementService {
             enhancement.priority = 'medium';
             this.monitoringService.log('info', 'community', `Enhancement ${enhancementId} priority upgraded due to votes`);
         }
+    }
+
+    /** Keep the given files with a contribution already submitted. */
+    async attachContributionFiles(contributionId: string, files: Array<{ name: string; size: number; content: string }>): Promise<void> {
+        const contribution = this.contributions.get(contributionId);
+        if (!contribution) {
+            throw new Error(`Contribution ${contributionId} not found`);
+        }
+        contribution.files = [...(contribution.files || []), ...files];
     }
 
     /**

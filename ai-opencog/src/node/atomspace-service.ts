@@ -51,6 +51,10 @@ import {
     ActiveLearningConfig
 } from '../common';
 import { OpenCogService } from '../common/opencog-service';
+import { TensorOperation } from '../common/opencog-types';
+import * as tensor3d from '../common/ml/tensor3d';
+import { telemetry } from '../common/telemetry';
+import { AdvancedLearningEngine } from './advanced-learning-engine';
 import { KnowledgeManagementServiceImpl } from './knowledge-management-service-impl';
 import { MultiModalProcessingService } from './multi-modal-processing-service';
 
@@ -127,22 +131,30 @@ export class AtomSpaceService implements OpenCogService {
         return true;
     }
 
+    /** The engine a query is routed to, as the telemetry names it. */
+    private reasoningEngineFor(query: ReasoningQuery): string {
+        switch (query.type) {
+            case 'code-analysis':
+            case 'code-completion':
+                return query.type;
+            case 'deductive':
+            case 'inductive':
+            case 'abductive':
+                return `pln-${query.type}`;
+            default:
+                return 'hybrid';
+        }
+    }
+
     async reason(query: ReasoningQuery): Promise<ReasoningResult> {
+        const started = Date.now();
+        const engine = this.reasoningEngineFor(query);
         try {
-            // Use specialized reasoning engines based on query type and context
-            switch (query.type) {
-                case 'code-analysis':
-                    return await this.codeAnalysisEngine.reason(query);
-                case 'code-completion':
-                    return await this.performAdvancedCodeCompletion(query);
-                case 'deductive':
-                case 'inductive':
-                case 'abductive':
-                    return await this.plnEngine.reason(query);
-                default:
-                    return await this.performHybridReasoning(query);
-            }
+            const result = await this.routeReasoning(query);
+            telemetry.recordReasoning(engine, { latencyMs: Date.now() - started, success: true, confidence: result.confidence });
+            return result;
         } catch (error) {
+            telemetry.recordReasoning(engine, { latencyMs: Date.now() - started, success: false });
             return {
                 conclusion: [],
                 confidence: 0,
@@ -152,7 +164,29 @@ export class AtomSpaceService implements OpenCogService {
         }
     }
 
+    private async routeReasoning(query: ReasoningQuery): Promise<ReasoningResult> {
+        // Use specialized reasoning engines based on query type and context
+        switch (query.type) {
+            case 'code-analysis':
+                return this.codeAnalysisEngine.reason(query);
+            case 'code-completion':
+                return this.performAdvancedCodeCompletion(query);
+            case 'deductive':
+            case 'inductive':
+            case 'abductive':
+                return this.plnEngine.reason(query);
+            default:
+                return this.performHybridReasoning(query);
+        }
+    }
+
+    /** The adaptation strategies held for a user, across domains. */
+    async getAdaptationStrategies(userId: string): Promise<AdaptationStrategy[]> {
+        return Array.from(this.adaptationStrategies.values()).filter(strategy => strategy.userId === userId);
+    }
+
     async learn(data: LearningData): Promise<void> {
+        telemetry.recordLearning(data.type, { samples: 1 });
         // Enhanced learning implementation with comprehensive data processing
         const learningAtom: Atom = {
             type: 'LearningRecord',
@@ -192,7 +226,8 @@ export class AtomSpaceService implements OpenCogService {
                 break;
         }
         
-        await this.addAtom(learningAtom);
+        // One LearningRecord atom per record: the one below, which carries the metadata.
+        void learningAtom;
         try {
             // Enhanced learning implementation with cognitive capabilities
             const learningAtom: Atom = {
@@ -222,6 +257,14 @@ export class AtomSpaceService implements OpenCogService {
     }
 
     async learnFromFeedback(feedback: UserFeedback, context: LearningContext): Promise<void> {
+        // Feedback is the only ground truth for whether an inference was right.
+        if (context?.userId) {
+            telemetry.recordUserFeedback(context.userId, feedback);
+        }
+        if (context?.reasoningType && typeof feedback?.helpful === 'boolean') {
+            const type = context.reasoningType;
+            telemetry.recordReasoningFeedback(this.reasoningEngineFor({ type } as ReasoningQuery), feedback.helpful);
+        }
         // Create feedback learning data
         const feedbackData: LearningData = {
             type: 'supervised',
@@ -290,10 +333,9 @@ export class AtomSpaceService implements OpenCogService {
             timestamp: Date.now()
         };
         
+        // learn() routes a behavioural record to updateBehaviorPatterns itself; calling it
+        // here as well counted every action twice.
         await this.learn(behaviorData);
-        
-        // Update behavior patterns
-        await this.updateBehaviorPatterns(userId, action, context);
     }
 
     async getUserBehaviorPatterns(userId: string): Promise<UserBehaviorPattern[]> {
@@ -350,8 +392,12 @@ export class AtomSpaceService implements OpenCogService {
             throw new Error(`Learning model ${modelId} not found`);
         }
         
-        // Add new training data
+        // Add new training data. What a model is trained on is learning data too, so it
+        // joins the history the statistics count.
         model.trainingData = [...(model.trainingData || []), ...trainingData];
+        for (const record of trainingData) {
+            this.learningHistory.push({ ...record, timestamp: record.timestamp || Date.now() });
+        }
         model.updatedAt = Date.now();
         model.version += 1;
         
@@ -418,13 +464,16 @@ export class AtomSpaceService implements OpenCogService {
     async recognizePatterns(input: PatternInput): Promise<PatternResult[]> {
         try {
             // Use advanced pattern matching engine
-            return await this.patternEngine.recognizePatterns(input);
+            const patterns = await this.patternEngine.recognizePatterns(input);
+            telemetry.recordPatterns(patterns.map(p => `${p.pattern?.type}:${p.pattern?.name ?? p.pattern?.structure ?? ''}`));
+            return patterns;
         } catch (error) {
             throw new Error(`Pattern recognition failed: ${error}`);
         }
     }
 
     async getAtomSpaceSize(): Promise<number> {
+        telemetry.setGauge('atomSpaceSize', this.atoms.size);
         return this.atoms.size;
     }
 
@@ -1756,602 +1805,119 @@ export class AtomSpaceService implements OpenCogService {
     }
 
     // ===== PHASE 5: ADVANCED LEARNING ALGORITHMS =====
+    //
+    // Everything below is computed. Tensor operations are in common/ml/tensor3d;
+    // models are trained, used and measured by the AdvancedLearningEngine.
+
+    private readonly learningEngine = new AdvancedLearningEngine();
+
+    private describeTensor3D(result: { data: Float32Array; shape: [number, number, number] }, source: Tensor3D,
+        description: string, operation: TensorOperation): Tensor3D {
+        return {
+            data: result.data,
+            shape: result.shape,
+            dtype: source.dtype,
+            description,
+            operations: [...(source.operations || []), operation]
+        };
+    }
 
     /**
      * 3 DoF tensor operations
      */
     async processTensor3D(tensor: Tensor3D): Promise<Tensor3D> {
-        console.log(`Processing 3D tensor with shape [${tensor.shape.join(', ')}]`);
-        
-        // Simulate advanced 3D tensor processing
-        const processedData = new Float32Array(tensor.data.length);
-        const inputData = tensor.data instanceof Array ? new Float32Array(tensor.data) : tensor.data as Float32Array;
-        
-        // Apply sophisticated 3D transformations
-        for (let i = 0; i < processedData.length; i++) {
-            processedData[i] = inputData[i] * 0.95 + Math.random() * 0.1;
-        }
-
-        return {
-            data: processedData,
-            shape: tensor.shape,
-            dtype: tensor.dtype,
-            description: `Processed ${tensor.description || '3D tensor'}`,
-            operations: [
-                ...(tensor.operations || []),
-                {
-                    type: 'dense',
-                    parameters: { operation: 'advanced_3d_processing' },
-                    result: undefined
-                }
-            ]
-        };
+        // The default processing is standardisation: zero mean, unit variance.
+        return this.describeTensor3D(tensor3d.standardize(tensor.data, tensor.shape), tensor,
+            `Standardised ${tensor.description || '3D tensor'}`, { type: 'normalize3d', parameters: { method: 'zscore' } });
     }
 
     async performTensor3DOperation(tensor: Tensor3D, operation: string, parameters?: Record<string, any>): Promise<Tensor3D> {
-        console.log(`Performing 3D tensor operation: ${operation}`);
-        
-        const result = await this.processTensor3D(tensor);
-        result.description = `${operation} applied to ${tensor.description || '3D tensor'}`;
-        
-        // Update the last operation
-        if (result.operations && result.operations.length > 0) {
-            const lastOp = result.operations[result.operations.length - 1];
-            lastOp.type = operation as any;
-            lastOp.parameters = parameters || {};
-        }
-        
-        return result;
+        return this.describeTensor3D(tensor3d.applyOperation(tensor.data, tensor.shape, operation, parameters), tensor,
+            `${operation} applied to ${tensor.description || '3D tensor'}`, { type: operation as TensorOperation['type'], parameters: parameters || {} });
     }
 
     async fuseTensor3DData(tensors: Tensor3D[], strategy?: 'concatenation' | 'addition' | 'attention' | 'learned'): Promise<Tensor3D> {
-        if (tensors.length === 0) {
-            throw new Error('Cannot fuse empty tensor array');
+        if (strategy === 'learned') {
+            throw new Error("The 'learned' fusion strategy is not implemented; use concatenation, addition or attention");
         }
-        
         const fusionStrategy = strategy || 'concatenation';
-        console.log(`Fusing ${tensors.length} 3D tensors using ${fusionStrategy} strategy`);
-        
-        // Use the first tensor as the base
-        const baseTensor = tensors[0];
-        let fusedData: Float32Array;
-        
-        switch (fusionStrategy) {
-            case 'addition':
-                fusedData = new Float32Array(baseTensor.data.length);
-                for (let i = 0; i < fusedData.length; i++) {
-                    fusedData[i] = tensors.reduce((sum, tensor) => {
-                        const data = tensor.data instanceof Array ? tensor.data : Array.from(tensor.data);
-                        return sum + (data[i] || 0);
-                    }, 0) / tensors.length;
-                }
-                break;
-            case 'attention':
-                // Simulate attention-based fusion
-                fusedData = new Float32Array(baseTensor.data.length);
-                const attentionWeights = tensors.map(() => Math.random());
-                const totalWeight = attentionWeights.reduce((sum, w) => sum + w, 0);
-                
-                for (let i = 0; i < fusedData.length; i++) {
-                    fusedData[i] = tensors.reduce((sum, tensor, idx) => {
-                        const data = tensor.data instanceof Array ? tensor.data : Array.from(tensor.data);
-                        return sum + (data[i] || 0) * (attentionWeights[idx] / totalWeight);
-                    }, 0);
-                }
-                break;
-            case 'concatenation':
-            default:
-                // Concatenate along the first dimension
-                const totalSize = tensors.reduce((sum, tensor) => sum + tensor.data.length, 0);
-                fusedData = new Float32Array(totalSize);
-                let offset = 0;
-                for (const tensor of tensors) {
-                    const data = tensor.data instanceof Array ? new Float32Array(tensor.data) : tensor.data as Float32Array;
-                    fusedData.set(data, offset);
-                    offset += data.length;
-                }
-                break;
-        }
-        
+        const fused = tensor3d.fuse(tensors, fusionStrategy);
         return {
-            data: fusedData,
-            shape: this.calculateFusedShape3D(tensors, fusionStrategy),
-            dtype: baseTensor.dtype,
+            data: fused.data,
+            shape: fused.shape,
+            dtype: tensors[0].dtype,
             description: `Fused ${tensors.length} 3D tensors using ${fusionStrategy}`,
-            operations: [{
-                type: 'fusion',
-                parameters: { strategy: fusionStrategy, tensorCount: tensors.length },
-                result: undefined
-            }]
+            operations: [{ type: 'fusion', parameters: { strategy: fusionStrategy, tensorCount: tensors.length, weights: fused.weights } }]
         };
     }
 
     /**
-     * Advanced learning algorithms
+     * Train a model on one example. The model is created on first use, of the
+     * kind `data.type` names, under `data.id` when one is given.
      */
     async trainAdvancedModel(data: AdvancedLearningData): Promise<AdvancedLearningResult> {
-        console.log(`Training advanced model: ${data.type}`);
-        
-        // Create or get model instance
-        const modelId = data.id || this.generateId();
-        
-        // Simulate advanced training based on algorithm type
-        const result = await this.performAdvancedTraining(data);
-        
-        // Store training results in AtomSpace
-        const trainingAtom: Atom = {
-            id: this.generateId(),
-            type: 'ConceptNode',
-            name: `AdvancedTraining_${modelId}`,
-            truthValue: { strength: result.metrics.accuracy || 0.5, confidence: 0.8 },
-            attentionValue: { sti: 800, lti: 0, vlti: 0 },
-            metadata: {
-                algorithm: data.type,
-                performance: result.metrics,
-                timestamp: Date.now()
-            }
-        };
-        
-        await this.addAtom(trainingAtom);
-        
-        return {
-            ...result,
-            modelId
-        };
+        const key = data.id || `${data.type}`;
+        let modelId = this.adHocModels.get(key);
+        if (!modelId || !this.learningEngine.has(modelId)) {
+            modelId = this.learningEngine.create(data.type, data.config).id;
+            this.adHocModels.set(key, modelId);
+        }
+        return this.learningEngine.update(modelId, [data]);
     }
 
+    private readonly adHocModels = new Map<string, string>();
+
     async predictWithAdvancedModel(modelId: string, input: TensorData | Tensor3D | any): Promise<AdvancedLearningResult> {
-        console.log(`Making prediction with advanced model: ${modelId}`);
-        
-        // Retrieve model information from AtomSpace
-        const modelAtoms = await this.queryAtoms({ 
-            type: 'ConceptNode', 
-            name: `AdvancedTraining_${modelId}` 
-        });
-        
-        if (modelAtoms.length === 0) {
-            throw new Error(`Advanced model not found: ${modelId}`);
-        }
-        
-        const modelAtom = modelAtoms[0];
-        const algorithm = modelAtom.metadata?.algorithm as AdvancedLearningType;
-        
-        // Perform prediction based on algorithm type
-        const prediction = await this.performAdvancedPrediction(algorithm, input);
-        
-        return {
-            success: true,
-            modelId,
-            algorithm,
-            metrics: {
-                loss: 0.1 + Math.random() * 0.1,
-                accuracy: 0.8 + Math.random() * 0.15,
-                trainingTime: Math.random() * 100
-            },
-            predictions: [prediction],
-            modelState: { active: true }
-        };
+        return this.learningEngine.predict(this.adHocModels.get(modelId) ?? modelId, input);
     }
 
     async updateAdvancedModel(modelId: string, data: AdvancedLearningData): Promise<AdvancedLearningResult> {
-        console.log(`Updating advanced model: ${modelId} with new data`);
-        
-        // Simulate incremental learning
-        const result = await this.trainAdvancedModel({ ...data, id: modelId });
-        
-        // Update model version in AtomSpace
-        const modelAtoms = await this.queryAtoms({ 
-            type: 'ConceptNode', 
-            name: `AdvancedTraining_${modelId}` 
-        });
-        
-        if (modelAtoms.length > 0) {
-            const modelAtom = modelAtoms[0];
-            modelAtom.metadata = {
-                ...modelAtom.metadata,
-                lastUpdated: Date.now(),
-                version: (modelAtom.metadata?.version || 1) + 1
-            };
-            await this.updateAtom(modelAtom.id!, modelAtom);
-        }
-        
-        return result;
+        return this.learningEngine.update(this.adHocModels.get(modelId) ?? modelId, [data]);
     }
 
     /**
-     * Neural network operations
+     * Neural networks
      */
     async createNeuralNetwork(config: NeuralNetworkConfig): Promise<AdvancedLearningModel> {
-        const modelId = this.generateId();
-        console.log(`Creating neural network: ${modelId}`);
-        
-        const model: AdvancedLearningModel = {
-            id: modelId,
-            type: 'deep_neural_network',
-            config,
-            state: { layers: config.layers, weights: [], biases: [] },
-            version: 1,
-            created: Date.now(),
-            lastUpdated: Date.now(),
-            performance: {
-                trainingAccuracy: 0,
-                validationAccuracy: 0,
-                convergenceMetrics: {}
-            },
-            capabilities: ['deep_learning', 'feature_extraction', 'classification'],
-            metadata: {
-                datasetSize: 0,
-                epochs: 0,
-                parameters: this.estimateNetworkParameters(config),
-                memoryUsage: 0
-            }
+        const types: Record<string, AdvancedLearningType> = {
+            cnn: 'convolutional_neural_network', rnn: 'recurrent_neural_network', lstm: 'recurrent_neural_network',
+            gru: 'recurrent_neural_network', transformer: 'transformer'
         };
-        
-        // Store in AtomSpace
-        const networkAtom: Atom = {
-            id: this.generateId(),
-            type: 'ConceptNode',
-            name: `NeuralNetwork_${modelId}`,
-            truthValue: { strength: 0.5, confidence: 0.9 },
-            attentionValue: { sti: 1000, lti: 0, vlti: 0 },
-            metadata: { model }
-        };
-        
-        await this.addAtom(networkAtom);
-        return model;
+        return this.learningEngine.create(types[config?.type] || 'deep_neural_network', config, 'nn_model');
     }
 
     async trainNeuralNetwork(modelId: string, data: AdvancedLearningData[]): Promise<AdvancedLearningResult> {
-        console.log(`Training neural network: ${modelId} with ${data.length} samples`);
-        
-        // Simulate neural network training
-        const accuracy = 0.6 + Math.random() * 0.3; // 60-90% accuracy
-        const loss = 1 - accuracy + Math.random() * 0.1;
-        
-        return {
-            success: true,
-            modelId,
-            algorithm: 'deep_neural_network',
-            metrics: {
-                loss,
-                accuracy,
-                convergence: accuracy > 0.8,
-                trainingTime: data.length * 10 + Math.random() * 1000
-            },
-            modelState: { trained: true, epochs: 10 }
-        };
+        return this.learningEngine.train(modelId, data);
     }
 
     async evaluateNeuralNetwork(modelId: string, testData: AdvancedLearningData[]): Promise<AdvancedLearningResult> {
-        console.log(`Evaluating neural network: ${modelId} with ${testData.length} test samples`);
-        
-        // Simulate evaluation
-        const accuracy = 0.7 + Math.random() * 0.25;
-        const precision = 0.65 + Math.random() * 0.3;
-        const recall = 0.7 + Math.random() * 0.25;
-        const f1Score = 2 * (precision * recall) / (precision + recall);
-        
-        return {
-            success: true,
-            modelId,
-            algorithm: 'deep_neural_network',
-            metrics: {
-                loss: 1 - accuracy,
-                accuracy,
-                precision,
-                recall,
-                f1Score,
-                trainingTime: testData.length * 5
-            },
-            predictions: testData.map(() => ({ class: Math.round(Math.random()), confidence: Math.random() }))
-        };
+        return this.learningEngine.evaluate(modelId, testData);
     }
 
     /**
-     * Meta-learning operations
+     * Meta-learning
      */
     async initializeMetaLearning(config: MetaLearningConfig): Promise<AdvancedLearningModel> {
-        const modelId = this.generateId();
-        console.log(`Initializing meta-learning: ${modelId} with algorithm ${config.algorithm}`);
-        
-        const model: AdvancedLearningModel = {
-            id: modelId,
-            type: 'meta_learning',
-            config,
-            state: { 
-                metaParameters: [],
-                taskHistory: [],
-                adaptationSpeed: config.innerLearningRate 
-            },
-            version: 1,
-            created: Date.now(),
-            lastUpdated: Date.now(),
-            performance: {
-                trainingAccuracy: 0,
-                validationAccuracy: 0,
-                convergenceMetrics: { adaptationSpeed: 0, generalization: 0 }
-            },
-            capabilities: ['fast_adaptation', 'few_shot_learning', 'task_generalization'],
-            metadata: {
-                datasetSize: 0,
-                epochs: 0,
-                parameters: 50000, // Meta-learning models are typically smaller
-                memoryUsage: 0
-            }
-        };
-        
-        return model;
+        return this.learningEngine.create('meta_learning', config, 'meta_model');
     }
 
     async metaLearn(modelId: string, tasks: AdvancedLearningData[][]): Promise<AdvancedLearningResult> {
-        console.log(`Meta-learning on ${tasks.length} tasks for model: ${modelId}`);
-        
-        // Simulate meta-learning across multiple tasks
-        const averageAccuracy = tasks.reduce((sum, task) => {
-            // Simulate task-specific accuracy
-            return sum + (0.5 + Math.random() * 0.4);
-        }, 0) / tasks.length;
-        
-        const adaptationSpeed = 0.7 + Math.random() * 0.3;
-        
-        return {
-            success: true,
-            modelId,
-            algorithm: 'meta_learning',
-            metrics: {
-                loss: 1 - averageAccuracy,
-                accuracy: averageAccuracy,
-                convergence: adaptationSpeed > 0.8,
-                trainingTime: tasks.length * 500,
-                adaptationSpeed,
-                generalization: averageAccuracy
-            },
-            modelState: { metaLearned: true, taskCount: tasks.length }
-        };
+        return this.learningEngine.metaTrain(modelId, tasks);
     }
 
     async adaptToNewTask(modelId: string, taskData: AdvancedLearningData[], shots: number): Promise<AdvancedLearningResult> {
-        console.log(`Adapting model ${modelId} to new task with ${shots} shots`);
-        
-        // Simulate few-shot adaptation
-        const baseAccuracy = 0.5;
-        const adaptationBonus = Math.min(0.4, shots * 0.05); // More shots = better adaptation
-        const finalAccuracy = baseAccuracy + adaptationBonus + Math.random() * 0.1;
-        
-        return {
-            success: true,
-            modelId,
-            algorithm: 'meta_learning',
-            metrics: {
-                loss: 1 - finalAccuracy,
-                accuracy: finalAccuracy,
-                trainingTime: shots * 20,
-                adaptationEfficiency: adaptationBonus / shots
-            },
-            modelState: { adapted: true, shots },
-            nextActions: ['evaluate_on_query_set', 'fine_tune_if_needed', 'update_model']
-        };
-    }
-
-
-    // Helper methods for advanced learning
-    
-    private calculateFusedShape3D(tensors: Tensor3D[], strategy: string): [number, number, number] {
-        if (tensors.length === 0) return [0, 0, 0];
-        
-        const firstShape = tensors[0].shape;
-        
-        switch (strategy) {
-            case 'concatenation':
-                // Concatenate along first dimension
-                const totalFirstDim = tensors.reduce((sum, tensor) => sum + tensor.shape[0], 0);
-                return [totalFirstDim, firstShape[1], firstShape[2]];
-            case 'addition':
-            case 'attention':
-            default:
-                // Keep original shape for element-wise operations
-                return firstShape;
-        }
-    }
-
-    private async performAdvancedTraining(data: AdvancedLearningData): Promise<AdvancedLearningResult> {
-        const algorithm = data.type;
-        let accuracy = 0.5 + Math.random() * 0.4; // Base accuracy 50-90%
-        
-        // Adjust accuracy based on algorithm sophistication
-        switch (algorithm) {
-            case 'transformer':
-                accuracy = Math.max(accuracy, 0.8); // Transformers are highly effective
-                break;
-            case 'ensemble_learning':
-                accuracy *= 1.1; // Ensemble boost
-                break;
-            case 'meta_learning':
-                accuracy = 0.6 + Math.random() * 0.3; // Variable based on task similarity
-                break;
-            case 'transfer_learning':
-                accuracy = Math.max(accuracy, 0.7); // Transfer learning advantage
-                break;
-        }
-        
-        accuracy = Math.min(accuracy, 0.95); // Cap at 95%
-        
-        return {
-            success: true,
-            modelId: '',
-            algorithm,
-            metrics: {
-                loss: 1 - accuracy + Math.random() * 0.1,
-                accuracy,
-                convergence: accuracy > 0.8,
-                trainingTime: 1000 + Math.random() * 5000
-            }
-        };
-    }
-
-    private async performAdvancedPrediction(algorithm: AdvancedLearningType, input: any): Promise<any> {
-        switch (algorithm) {
-            case 'deep_neural_network':
-                return { class: Math.round(Math.random()), confidence: 0.8 + Math.random() * 0.2 };
-            case 'convolutional_neural_network':
-                return { features: Array(10).fill(0).map(() => Math.random()), classification: Math.round(Math.random()) };
-            case 'recurrent_neural_network':
-                return { sequence: Array(5).fill(0).map(() => Math.round(Math.random())), hidden_state: Array(64).fill(0).map(() => Math.random()) };
-            case 'transformer':
-                return { attention_weights: Array(8).fill(0).map(() => Math.random()), output_sequence: 'transformed_output' };
-            case 'meta_learning':
-                return { adapted_prediction: 'task_specific', confidence: 0.85 };
-            case 'transfer_learning':
-                return { transferred_prediction: 'domain_adapted', source_confidence: 0.9 };
-            case 'ensemble_learning':
-                return { ensemble_vote: [1, 0, 1, 1], final_prediction: 1, uncertainty: 0.1 };
-            default:
-                return { prediction: Math.random(), confidence: 0.7 };
-        }
-    }
-
-    private estimateNetworkParameters(config: NeuralNetworkConfig): number {
-        let totalParams = 0;
-        
-        for (let i = 0; i < config.layers.length; i++) {
-            const layer = config.layers[i];
-            
-            if (layer.type === 'dense' && layer.units) {
-                const prevUnits = i === 0 ? (config.inputShape[0] || 784) : (config.layers[i-1].units || 128);
-                totalParams += prevUnits * layer.units + layer.units; // weights + biases
-            } else if (layer.type === 'conv2d' && layer.filters && layer.kernelSize) {
-                const kernelSize = typeof layer.kernelSize === 'number' ? layer.kernelSize : layer.kernelSize[0];
-                const inputChannels = i === 0 ? (config.inputShape[2] || 3) : (config.layers[i-1].filters || 32);
-                totalParams += kernelSize * kernelSize * inputChannels * layer.filters + layer.filters;
-            }
-        }
-        
-        return totalParams;
+        return this.learningEngine.adapt(modelId, taskData, shots);
     }
 
     /**
-     * Transfer learning operations - Required for SSR backend
+     * Transfer learning. `config.sourceModel` names a trained model this service holds.
      */
     async initializeTransferLearning(config: TransferLearningConfig): Promise<AdvancedLearningModel> {
-        const modelId = `transfer_model_${this.nextModelId++}`;
-        
-        const model: AdvancedLearningModel = {
-            id: modelId,
-            type: 'transfer_learning',
-            algorithm: 'transfer_learning',
-            parameters: {
-                sourceModel: config.sourceModel || 'pretrained_base',
-                targetTask: config.targetTask || 'default',
-                transferStrategy: config.transferStrategy || 'fine_tuning',
-                frozenLayers: config.frozenLayers || [],
-                ...config
-            },
-            config: config,
-            state: { initialized: true },
-            version: 1,
-            metrics: {
-                accuracy: 0,
-                loss: 0,
-                trainingTime: 0
-            },
-            status: 'initialized',
-            created: Date.now(),
-            lastUpdated: Date.now(),
-            performance: {
-                trainingAccuracy: 0,
-                validationAccuracy: 0,
-                convergenceMetrics: {}
-            },
-            capabilities: ['transfer_learning', 'fine_tuning'],
-            metadata: {
-                datasetSize: 0,
-                epochs: 0,
-                parameters: 0,
-                memoryUsage: 1024
-            }
-        };
-
-        // Store in models map for SSR backend state management
-        if (!this.advancedLearningModels) {
-            this.advancedLearningModels = new Map();
-        }
-        this.advancedLearningModels.set(modelId, model);
-
-        return model;
+        return this.learningEngine.create('transfer_learning', config, 'transfer_model');
     }
 
     async performTransferLearning(modelId: string, targetData: AdvancedLearningData[]): Promise<AdvancedLearningResult> {
-        if (!this.advancedLearningModels) {
-            this.advancedLearningModels = new Map();
-        }
-        
-        const model = this.advancedLearningModels.get(modelId);
-        if (!model) {
-            throw new Error(`Transfer learning model not found: ${modelId}`);
-        }
-
-        // Simulate transfer learning process for SSR backend
-        const startTime = Date.now();
-        
-        // Mock transfer learning computation
-        await new Promise(resolve => setTimeout(resolve, 100));
-        
-        const trainingTime = Date.now() - startTime;
-        const accuracy = 0.7 + Math.random() * 0.25; // 70-95% accuracy range
-        const loss = Math.random() * 0.3; // 0-30% loss
-
-        // Update model performance metrics
-        model.performance.trainingAccuracy = accuracy;
-        model.performance.convergenceMetrics = {
-            accuracy,
-            loss,
-            trainingTime
-        };
-        model.metadata.status = 'trained';
-        model.lastUpdated = Date.now();
-
-        return {
-            success: true,
-            modelId,
-            algorithm: 'transfer_learning',
-            metrics: {
-                loss: 1 - accuracy,
-                accuracy: accuracy,
-                trainingTime,
-                convergence: true
-            },
-            predictions: targetData.map((data, index) => ({
-                input: data,
-                prediction: this.generateTransferPrediction(data),
-                confidence: accuracy * (0.8 + Math.random() * 0.2),
-                metadata: {
-                    sourceModelContribution: 0.6 + Math.random() * 0.3,
-                    targetAdaptation: 0.3 + Math.random() * 0.4
-                }
-            })),
-            metadata: {
-                targetDataSize: targetData.length,
-                transferStrategy: model.config?.transferStrategy === 'feature_extraction' ? 'feature_extraction' : 'fine_tuning',
-                converged: true
-            }
-        };
-    }
-
-    private generateTransferPrediction(data: AdvancedLearningData): any {
-        // Generate mock transfer learning prediction based on data type
-        if (data.input && (data.input as any).shape) {
-            return {
-                class: Math.round(Math.random()),
-                features: Array((data.input as any).shape[0] || 10).fill(0).map(() => Math.random()),
-                transferScore: 0.7 + Math.random() * 0.3
-            };
-        }
-        
-        return {
-            value: Math.random(),
-            category: Math.round(Math.random() * 5),
-            transferConfidence: 0.8 + Math.random() * 0.2
-        };
+        return this.learningEngine.transfer(modelId, targetData);
     }
 
     /**
@@ -2367,131 +1933,29 @@ export class AtomSpaceService implements OpenCogService {
     }
 
     /**
-     * Ensemble learning operations - Required for OpenCogService interface
+     * Ensemble learning
      */
     async createEnsemble(config: any): Promise<AdvancedLearningModel> {
-        const modelId = `ensemble_model_${this.nextModelId++}`;
-        const model: AdvancedLearningModel = {
-            id: modelId,
-            type: 'ensemble',
-            algorithm: 'ensemble_learning',
-            config,
-            state: { models: [] },
-            version: 1,
-            created: Date.now(),
-            lastUpdated: Date.now(),
-            performance: {
-                trainingAccuracy: 0,
-                validationAccuracy: 0,
-                convergenceMetrics: {}
-            },
-            capabilities: ['ensemble_prediction'],
-            metadata: {
-                datasetSize: 0,
-                epochs: 0,
-                parameters: 0,
-                memoryUsage: 0,
-                ensembleSize: config.ensembleSize || 5
-            }
-        };
-        this.advancedLearningModels.set(modelId, model);
-        return model;
+        return this.learningEngine.create('ensemble', config, 'ensemble_model');
     }
 
     async trainEnsemble(modelId: string, data: AdvancedLearningData[]): Promise<AdvancedLearningResult> {
-        const model = this.advancedLearningModels.get(modelId);
-        if (!model) {
-            throw new Error(`Ensemble model not found: ${modelId}`);
-        }
-        
-        // Mock ensemble training
-        await new Promise(resolve => setTimeout(resolve, 200));
-        const accuracy = 0.85 + Math.random() * 0.1;
-        
-        return {
-            success: true,
-            modelId,
-            algorithm: 'ensemble',
-            metrics: {
-                loss: 1 - accuracy,
-                accuracy,
-                trainingTime: 200,
-                convergence: true
-            }
-        };
+        return this.learningEngine.train(modelId, data);
     }
 
     async ensemblePredict(modelId: string, input: any): Promise<AdvancedLearningResult> {
-        const model = this.advancedLearningModels.get(modelId);
-        if (!model) {
-            throw new Error(`Ensemble model not found: ${modelId}`);
-        }
-        
-        return {
-            success: true,
-            modelId,
-            algorithm: 'ensemble',
-            metrics: {
-                loss: 0.1,
-                accuracy: 0.9,
-                trainingTime: 0,
-                confidence: 0.9
-            },
-            predictions: [{ input, output: Math.random() > 0.5 ? 'positive' : 'negative' }]
-        };
+        return this.learningEngine.predict(modelId, input);
     }
 
     /**
-     * Online learning operations - Required for OpenCogService interface
+     * Online learning
      */
     async initializeOnlineLearning(config: any): Promise<AdvancedLearningModel> {
-        const modelId = `online_model_${this.nextModelId++}`;
-        const model: AdvancedLearningModel = {
-            id: modelId,
-            type: 'online',
-            algorithm: 'online_learning',
-            config,
-            state: { updates: 0 },
-            version: 1,
-            created: Date.now(),
-            lastUpdated: Date.now(),
-            performance: {
-                trainingAccuracy: 0,
-                validationAccuracy: 0,
-                convergenceMetrics: {}
-            },
-            capabilities: ['online_update'],
-            metadata: {
-                datasetSize: 0,
-                epochs: 0,
-                parameters: 0,
-                memoryUsage: 0,
-                learningRate: config.learningRate || 0.01
-            }
-        };
-        this.advancedLearningModels.set(modelId, model);
-        return model;
+        return this.learningEngine.create('online', config, 'online_model');
     }
 
     async onlineUpdate(modelId: string, data: AdvancedLearningData): Promise<AdvancedLearningResult> {
-        const model = this.advancedLearningModels.get(modelId);
-        if (!model) {
-            throw new Error(`Online model not found: ${modelId}`);
-        }
-        
-        model.state.updates++;
-        
-        return {
-            success: true,
-            modelId,
-            algorithm: 'online',
-            metrics: {
-                loss: 0.2,
-                accuracy: 0.8,
-                trainingTime: 10,
-                convergence: false
-            }
-        };
+        return this.learningEngine.onlineUpdate(modelId, data);
     }
 
     async getOnlineLearningStats(modelId: string): Promise<{
@@ -2500,49 +1964,24 @@ export class AtomSpaceService implements OpenCogService {
         adaptationRate: number;
         forgettingRate: number;
     }> {
-        const model = this.advancedLearningModels.get(modelId);
-        if (!model) {
-            throw new Error(`Online model not found: ${modelId}`);
-        }
-        
+        const stats = this.learningEngine.onlineStats(modelId);
+        const config = this.learningEngine.get(modelId)?.config || {};
         return {
-            totalUpdates: model.state.updates || 0,
-            currentAccuracy: 0.8,
-            adaptationRate: 0.1,
-            forgettingRate: 0.05
+            totalUpdates: stats.examplesProcessed,
+            // Accuracy on recent examples, each predicted before it was learnt from. For a
+            // regression stream there is no accuracy; 0 is reported and the error is in the model's metrics.
+            currentAccuracy: stats.recentAccuracy ?? 0,
+            adaptationRate: stats.learningRate ?? 0,
+            // Nothing is deliberately forgotten: the configured factor is reported, 0 when none was set.
+            forgettingRate: typeof config.forgettingFactor === 'number' ? 1 - config.forgettingFactor : 0
         };
     }
 
     /**
-     * Active learning operations - Required for OpenCogService interface
+     * Active learning
      */
     async initializeActiveLearning(config: any): Promise<AdvancedLearningModel> {
-        const modelId = `active_model_${this.nextModelId++}`;
-        const model: AdvancedLearningModel = {
-            id: modelId,
-            type: 'active',
-            algorithm: 'active_learning',
-            config,
-            state: { queries: 0 },
-            version: 1,
-            created: Date.now(),
-            lastUpdated: Date.now(),
-            performance: {
-                trainingAccuracy: 0,
-                validationAccuracy: 0,
-                convergenceMetrics: {}
-            },
-            capabilities: ['active_query'],
-            metadata: {
-                datasetSize: 0,
-                epochs: 0,
-                parameters: 0,
-                memoryUsage: 0,
-                queryStrategy: config.queryStrategy || 'uncertainty'
-            }
-        };
-        this.advancedLearningModels.set(modelId, model);
-        return model;
+        return this.learningEngine.create('active', config, 'active_model');
     }
 
     async queryForLabels(modelId: string, unlabeledData: any[]): Promise<{
@@ -2550,55 +1989,30 @@ export class AtomSpaceService implements OpenCogService {
         uncertaintyScores: number[];
         expectedImprovement: number[];
     }> {
-        const model = this.advancedLearningModels.get(modelId);
-        if (!model) {
-            throw new Error(`Active model not found: ${modelId}`);
-        }
-        
-        const numSamples = Math.min(5, unlabeledData.length);
-        const selectedIndices = Array.from({length: numSamples}, () => Math.floor(Math.random() * unlabeledData.length));
-        
+        const queries = this.learningEngine.query(modelId, unlabeledData);
         return {
-            selectedSamples: selectedIndices.map(i => unlabeledData[i]),
-            uncertaintyScores: selectedIndices.map(() => Math.random()),
-            expectedImprovement: selectedIndices.map(() => Math.random() * 0.1)
+            selectedSamples: queries.map(q => q.input),
+            uncertaintyScores: queries.map(q => q.uncertainty),
+            // What labelling each sample is expected to buy is not estimated separately:
+            // the ranking is by uncertainty, so that is what is reported here too.
+            expectedImprovement: queries.map(q => q.uncertainty)
         };
     }
 
     async updateWithActiveLabels(modelId: string, labeledData: AdvancedLearningData[]): Promise<AdvancedLearningResult> {
-        const model = this.advancedLearningModels.get(modelId);
-        if (!model) {
-            throw new Error(`Active model not found: ${modelId}`);
-        }
-        
-        return {
-            success: true,
-            modelId,
-            algorithm: 'active',
-            metrics: {
-                loss: 0.15,
-                accuracy: 0.85,
-                trainingTime: 50,
-                convergence: false
-            }
-        };
+        return this.learningEngine.addLabels(modelId, labeledData);
     }
 
-    // Missing methods from OpenCogService interface
     async getAdvancedLearningModel(modelId: string): Promise<AdvancedLearningModel | undefined> {
-        return this.advancedLearningModels.get(modelId);
+        return this.learningEngine.get(this.adHocModels.get(modelId) ?? modelId);
     }
 
     async listAdvancedLearningModels(type?: AdvancedLearningType): Promise<AdvancedLearningModel[]> {
-        const models = Array.from(this.advancedLearningModels.values());
-        if (type) {
-            return models.filter(model => model.type === type);
-        }
-        return models;
+        return this.learningEngine.list(type);
     }
 
     async deleteAdvancedLearningModel(modelId: string): Promise<boolean> {
-        return this.advancedLearningModels.delete(modelId);
+        return this.learningEngine.delete(this.adHocModels.get(modelId) ?? modelId);
     }
 
     async getAdvancedLearningStats(): Promise<{
@@ -2608,39 +2022,13 @@ export class AtomSpaceService implements OpenCogService {
         totalTrainingTime: number;
         memoryUsage: number;
     }> {
-        const models = Array.from(this.advancedLearningModels.values());
-        const typeDistribution: Record<string, number> = {};
-        const accuracyByType: Record<string, number[]> = {};
-        let totalTrainingTime = 0;
-
-        models.forEach(model => {
-            const type = model.type;
-            typeDistribution[type] = (typeDistribution[type] || 0) + 1;
-            
-            if (!accuracyByType[type]) {
-                accuracyByType[type] = [];
-            }
-            if (model.accuracy) {
-                accuracyByType[type].push(model.accuracy);
-            }
-            
-            totalTrainingTime += model.trainingTime || 0;
-        });
-
-        const averageAccuracy: Record<string, number> = {};
-        Object.keys(accuracyByType).forEach(type => {
-            const accuracies = accuracyByType[type];
-            averageAccuracy[type] = accuracies.length > 0 
-                ? accuracies.reduce((sum, acc) => sum + acc, 0) / accuracies.length 
-                : 0;
-        });
-
+        const stats = this.learningEngine.stats();
         return {
-            totalAdvancedModels: models.length,
-            modelTypeDistribution: typeDistribution as Record<AdvancedLearningType, number>,
-            averageAccuracy: averageAccuracy as Record<AdvancedLearningType, number>,
-            totalTrainingTime,
-            memoryUsage: models.length * 1024 // Estimated memory usage
+            totalAdvancedModels: stats.totalModels,
+            modelTypeDistribution: stats.typeDistribution,
+            averageAccuracy: stats.averageAccuracy,
+            totalTrainingTime: stats.totalTrainingTime,
+            memoryUsage: stats.memoryUsage
         };
     }
 }

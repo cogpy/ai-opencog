@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { withTheiaMocks } from './theia-mocks';
 import { expect } from 'chai';
 import { Container } from '@theia/core/shared/inversify';
 import { DeductiveReasoningServiceImpl } from '../node/deductive-reasoning-service';
@@ -25,7 +26,7 @@ describe('Phase 3 Reasoning Services', () => {
     let container: Container;
 
     beforeEach(() => {
-        container = new Container();
+        container = withTheiaMocks(new Container());
         container.bind(PLNReasoningEngine).toSelf().inSingletonScope();
         container.bind(DeductiveReasoningServiceImpl).toSelf().inSingletonScope();
         container.bind(InductiveReasoningServiceImpl).toSelf().inSingletonScope();

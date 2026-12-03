@@ -16,9 +16,8 @@
 
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { Disposable, DisposableCollection } from '@theia/core/lib/common/disposable';
-import { TaskService } from '@theia/task/lib/browser/task-service';
+import { TaskWatcher } from '@theia/task/lib/common/task-watcher';
 import { ProblemManager } from '@theia/markers/lib/browser/problem/problem-manager';
-import { MarkerManager } from '@theia/markers/lib/browser/marker-manager';
 import { OpenCogService } from '../common/opencog-service';
 import { Atom } from '../common/opencog-types';
 import { EnvironmentMetrics, TestResults, PerformanceMetrics, Sensor } from '../common/sensor-motor-types';
@@ -33,12 +32,12 @@ export class EnvironmentSensor implements Sensor, Disposable {
     protected active = false;
     protected metricsHistory: EnvironmentMetrics[] = [];
     private readonly maxHistorySize = 500;
-    private metricsInterval?: NodeJS.Timeout;
+    private metricsInterval?: ReturnType<typeof setInterval>;
+    private readonly taskStartTimes = new Map<number, number>();
 
     constructor(
-        @inject(TaskService) private readonly taskService: TaskService,
+        @inject(TaskWatcher) private readonly taskWatcher: TaskWatcher,
         @inject(ProblemManager) private readonly problemManager: ProblemManager,
-        @inject(MarkerManager) private readonly markerManager: MarkerManager,
         @inject(OpenCogService) private readonly opencog: OpenCogService
     ) {}
 
@@ -72,9 +71,9 @@ export class EnvironmentSensor implements Sensor, Disposable {
     private setupBuildMonitoring(): void {
         // Monitor build task execution
         this.disposables.push(
-            this.taskService.onDidStartTask(task => {
+            this.taskWatcher.onTaskCreated(task => {
                 const startTime = Date.now();
-                (task as any).startTime = startTime;
+                this.taskStartTimes.set(task.taskId, startTime);
                 
                 this.recordBuildMetrics({
                     buildTime: 0, // Will be updated on completion
@@ -87,18 +86,19 @@ export class EnvironmentSensor implements Sensor, Disposable {
         );
 
         this.disposables.push(
-            this.taskService.onDidEndTask(result => {
+            this.taskWatcher.onTaskExit(result => {
                 const endTime = Date.now();
-                const startTime = (result.task as any).startTime || endTime;
+                const startTime = this.taskStartTimes.get(result.taskId) ?? endTime;
+                this.taskStartTimes.delete(result.taskId);
                 const buildTime = endTime - startTime;
 
                 this.recordBuildMetrics({
                     buildTime,
                     timestamp: endTime,
-                    taskLabel: result.task.config.label,
-                    taskType: result.task.config.type,
-                    status: result.exitCode === 0 ? 'success' : 'failed',
-                    exitCode: result.exitCode
+                    taskLabel: result.config?.label,
+                    taskType: result.config?.type,
+                    status: result.code === 0 ? 'success' : 'failed',
+                    exitCode: result.code
                 });
             })
         );
@@ -107,8 +107,8 @@ export class EnvironmentSensor implements Sensor, Disposable {
     private setupProblemMonitoring(): void {
         // Monitor problem markers (errors, warnings)
         this.disposables.push(
-            this.markerManager.onDidChangeMarkers(() => {
-                const markers = this.markerManager.findMarkers();
+            this.problemManager.onDidChangeMarkers(() => {
+                const markers = this.problemManager.findMarkers();
                 const errorCount = markers.filter(m => m.data.severity === 1).length; // Error
                 const warningCount = markers.filter(m => m.data.severity === 2).length; // Warning
                 
@@ -140,7 +140,7 @@ export class EnvironmentSensor implements Sensor, Disposable {
             };
 
             // Add current problem counts
-            const markers = this.markerManager.findMarkers();
+            const markers = this.problemManager.findMarkers();
             metrics.errorCount = markers.filter(m => m.data.severity === 1).length;
             metrics.warningCount = markers.filter(m => m.data.severity === 2).length;
 

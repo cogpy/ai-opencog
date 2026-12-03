@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import type { PromptVariantSet, LanguageModelRequirement, AgentSpecificVariables } from '@theia/ai-core';
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { Agent } from '@theia/ai-core/lib/common/agent';
 import { AgentService } from '@theia/ai-core/lib/common/agent-service';
@@ -25,6 +26,11 @@ import { OpenCogService, LearningData, UserFeedback, LearningContext } from '../
  */
 @injectable()
 export class LearningAdaptationAgent implements Agent {
+    readonly variables: string[] = [];
+    readonly prompts: PromptVariantSet[] = [];
+    readonly languageModelRequirements: LanguageModelRequirement[] = [];
+    readonly agentSpecificVariables: AgentSpecificVariables[] = [];
+    readonly functions: string[] = [];
     readonly id = 'opencog-learning-adaptation';
     readonly name = 'Learning & Adaptation Agent';
     readonly description = 'OpenCog-powered agent that learns from user behavior and adapts the IDE experience';

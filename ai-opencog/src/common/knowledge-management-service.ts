@@ -201,4 +201,5 @@ export interface KnowledgeManagementService {
     executeKnowledgeQuery(query: any): Promise<any>;
 }
 
-export const KnowledgeManagementService = 'KnowledgeManagementService';
+// Same identity as KnowledgeManagementServiceSymbol.
+export const KnowledgeManagementService = Symbol.for('KnowledgeManagementService');
