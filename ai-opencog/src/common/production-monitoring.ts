@@ -7,6 +7,7 @@
  */
 
 import { injectable, inject } from '@theia/core/shared/inversify';
+import { telemetry, systemSnapshot } from './telemetry';
 import { Emitter, Event } from '@theia/core/lib/common';
 import { ProductionConfigurationService } from './production-configuration';
 
@@ -19,6 +20,8 @@ export interface ProductionMetrics {
         diskUsage: number;
         diskTotal: number;
         uptime: number;
+        /** Which of the figures above were measured here; the rest are 0 because they cannot be. */
+        measured?: { cpu: boolean; memory: boolean; disk: boolean };
     };
     application: {
         responseTime: number;
@@ -376,38 +379,49 @@ export class ProductionMonitoringService {
         }
     }
 
+    /**
+     * The process this service runs in, measured. In a browser there is no CPU or
+     * disk to read, so those are reported as 0 and `measured` says which fields are real.
+     */
     private async collectSystemMetrics(): Promise<ProductionMetrics['system']> {
-        // Simulate system metrics collection
-        // In a real implementation, this would use actual system monitoring
+        const snapshot = systemSnapshot();
         return {
-            cpuUsage: Math.random() * 80 + 10, // 10-90%
-            memoryUsage: Math.random() * 2048 + 512, // 512-2560 MB
-            memoryTotal: 4096,
-            diskUsage: Math.random() * 50 + 20, // 20-70 GB
-            diskTotal: 100,
-            uptime: Date.now() - (Math.random() * 86400000) // Random uptime up to 24 hours
+            cpuUsage: snapshot.cpuPercent ?? 0,
+            memoryUsage: snapshot.memoryUsedMb ?? 0,
+            memoryTotal: snapshot.memoryTotalMb ?? 0,
+            // Disk usage is not measured: neither a browser nor this service has a volume to report on.
+            diskUsage: 0,
+            diskTotal: 0,
+            uptime: snapshot.uptimeMs,
+            measured: {
+                cpu: snapshot.cpuPercent !== undefined,
+                memory: snapshot.memoryUsedMb !== undefined,
+                disk: false
+            }
         };
     }
 
+    /** What the cognitive services did in the last minute, from the shared telemetry. */
     private async collectApplicationMetrics(): Promise<ProductionMetrics['application']> {
-        // Simulate application metrics collection
+        const recent = telemetry.recentOperations();
         return {
-            responseTime: Math.random() * 200 + 50, // 50-250ms
-            throughput: Math.random() * 1000 + 100, // 100-1100 requests/min
-            errorRate: Math.random() * 5, // 0-5%
-            activeConnections: Math.floor(Math.random() * 100 + 10), // 10-110 connections
-            cognitiveOperations: Math.floor(Math.random() * 50 + 5) // 5-55 ops/min
+            responseTime: recent.averageLatency,
+            throughput: telemetry.ratePerMinute('operation'),
+            errorRate: recent.errorRate * 100,
+            activeConnections: telemetry.gauge('activeConnections') ?? 0,
+            cognitiveOperations: telemetry.ratePerMinute('operation')
         };
     }
 
     private async collectCognitiveMetrics(): Promise<ProductionMetrics['cognitive']> {
-        // Simulate cognitive metrics collection
+        const engines = telemetry.reasoningEngines().map(id => telemetry.reasoningStats(id));
+        const inferences = engines.reduce((sum, e) => sum + e.totalInferences, 0);
         return {
-            reasoningOperations: Math.floor(Math.random() * 20 + 5), // 5-25 ops/min
-            learningEvents: Math.floor(Math.random() * 10 + 1), // 1-11 events/min
-            knowledgeBaseSize: Math.floor(Math.random() * 10000 + 5000), // 5000-15000 facts
-            averageInferenceTime: Math.random() * 100 + 10, // 10-110ms
-            cacheHitRate: Math.random() * 30 + 70 // 70-100%
+            reasoningOperations: telemetry.ratePerMinute('reasoning'),
+            learningEvents: telemetry.ratePerMinute('learning'),
+            knowledgeBaseSize: telemetry.gauge('atomSpaceSize') ?? 0,
+            averageInferenceTime: inferences ? engines.reduce((sum, e) => sum + e.averageLatency * e.totalInferences, 0) / inferences : 0,
+            cacheHitRate: telemetry.cacheHitRate * 100
         };
     }
 

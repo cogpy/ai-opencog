@@ -8,6 +8,18 @@
 
 import { injectable, inject } from '@theia/core/shared/inversify';
 import { ProductionConfigurationService } from './production-configuration';
+import { telemetry, systemSnapshot } from './telemetry';
+
+/**
+ * What actually carries out a deployment: builds and pushes an image, restarts a
+ * service, calls a pipeline. This extension ships none, because it cannot know how
+ * a given installation is deployed. An installation that wants `deploy()` to do
+ * something registers one with `setDeploymentExecutor`.
+ */
+export interface DeploymentExecutor {
+    deployContainer(deployment: DeploymentInfo, settings: any): Promise<void>;
+    deployNative(deployment: DeploymentInfo, settings: any): Promise<void>;
+}
 
 export interface DeploymentInfo {
     id: string;
@@ -46,6 +58,20 @@ export class ProductionDeploymentService {
 
     private deployments = new Map<string, DeploymentInfo>();
     private currentDeployment: DeploymentInfo | undefined;
+    private executor: DeploymentExecutor | undefined;
+
+    /** Register what carries out deployments. Without one, `deploy()` fails and says so. */
+    setDeploymentExecutor(executor: DeploymentExecutor | undefined): void {
+        this.executor = executor;
+    }
+
+    private requireExecutor(): DeploymentExecutor {
+        if (!this.executor) {
+            throw new Error('No deployment executor is registered, so nothing can be deployed. '
+                + 'Register one with setDeploymentExecutor() to connect this service to your deployment tooling.');
+        }
+        return this.executor;
+    }
 
     constructor(
         @inject(ProductionConfigurationService) protected readonly configService: ProductionConfigurationService
@@ -241,87 +267,75 @@ export class ProductionDeploymentService {
             throw new Error(`Invalid environment: ${environment}`);
         }
 
-        // Check resource availability
-        // This is a placeholder for actual resource validation
-        console.log(`Validating deployment requirements for ${environment}`);
+        // Nothing can be deployed without something to deploy it with: say so before any state changes.
+        this.requireExecutor();
     }
 
     private async deployContainer(deployment: DeploymentInfo, envSettings: any): Promise<void> {
-        console.log(`Deploying containerized version ${deployment.version} to ${deployment.environment}`);
-        
-        // Simulate container deployment
-        // In a real implementation, this would:
-        // 1. Build Docker image
-        // 2. Push to registry
-        // 3. Deploy to container orchestration platform (Kubernetes, Docker Swarm, etc.)
-        // 4. Configure load balancers and networking
-        
-        await new Promise(resolve => setTimeout(resolve, 2000)); // Simulate deployment time
+        await this.requireExecutor().deployContainer(deployment, envSettings);
     }
 
     private async deployNative(deployment: DeploymentInfo, envSettings: any): Promise<void> {
-        console.log(`Deploying native version ${deployment.version} to ${deployment.environment}`);
-        
-        // Simulate native deployment
-        // In a real implementation, this would:
-        // 1. Stop existing service
-        // 2. Update application files
-        // 3. Update configuration
-        // 4. Start service
-        // 5. Verify startup
-        
-        await new Promise(resolve => setTimeout(resolve, 1500)); // Simulate deployment time
+        await this.requireExecutor().deployNative(deployment, envSettings);
     }
 
     private async performHealthChecks(deployment: DeploymentInfo): Promise<void> {
-        console.log(`Performing health checks for deployment ${deployment.id}`);
-        
-        // Wait for service to start
-        await new Promise(resolve => setTimeout(resolve, 5000));
-        
-        // Perform actual health checks
         const health = await this.checkHealth();
+        deployment.metrics = health.metrics;
         if (health.status === 'unhealthy') {
-            throw new Error('Health checks failed after deployment');
+            throw new Error(`Health checks failed after deployment: ${health.checks.filter(c => !c.status).map(c => `${c.name} (${c.details})`).join('; ')}`);
         }
-        
         deployment.healthStatus = health.status === 'healthy' ? 'healthy' : 'unhealthy';
     }
 
+    /** The process answering this check is, by answering it, running; its uptime is reported. */
     private async checkServiceAvailability(): Promise<{ name: string; status: boolean; details?: string }> {
-        // Simulate service availability check
-        return {
-            name: 'Service Availability',
-            status: true,
-            details: 'Service is responding'
-        };
+        const uptimeSeconds = Math.round(systemSnapshot().uptimeMs / 1000);
+        return { name: 'Service Availability', status: true, details: `Up for ${uptimeSeconds}s` };
     }
 
+    /** Healthy while fewer than one in five of the last minute's cognitive operations failed. */
     private async checkCognitiveServices(): Promise<{ name: string; status: boolean; details?: string }> {
-        // Simulate cognitive services check
+        const recent = telemetry.recentOperations();
+        if (recent.count === 0) {
+            return { name: 'Cognitive Services', status: true, details: 'No cognitive operation in the last minute, so nothing to judge' };
+        }
         return {
             name: 'Cognitive Services',
-            status: true,
-            details: 'OpenCog integration is functional'
+            status: recent.errorRate < 0.2,
+            details: `${recent.count} operations in the last minute, ${(recent.errorRate * 100).toFixed(1)}% failed, ${recent.averageLatency.toFixed(0)}ms on average`
         };
     }
 
+    /** Healthy while measured memory is under 90% of what is available and CPU under 90% of a core. */
     private async checkResourceUsage(): Promise<{ name: string; status: boolean; details?: string }> {
-        // Simulate resource usage check
-        return {
-            name: 'Resource Usage',
-            status: true,
-            details: 'CPU and memory usage within acceptable limits'
-        };
+        const snapshot = systemSnapshot();
+        const memoryPercent = snapshot.memoryUsedMb !== undefined && snapshot.memoryTotalMb
+            ? snapshot.memoryUsedMb / snapshot.memoryTotalMb * 100 : undefined;
+        const parts: string[] = [];
+        let status = true;
+        if (memoryPercent !== undefined) {
+            parts.push(`memory ${memoryPercent.toFixed(1)}%`);
+            status = status && memoryPercent < 90;
+        }
+        if (snapshot.cpuPercent !== undefined) {
+            parts.push(`CPU ${snapshot.cpuPercent.toFixed(1)}%`);
+            status = status && snapshot.cpuPercent < 90;
+        }
+        return { name: 'Resource Usage', status, details: parts.length ? parts.join(', ') : 'Not measurable in this process' };
     }
 
+    /** Measured figures. A field is absent where this process cannot measure it. */
     private async collectMetrics(): Promise<any> {
-        // Simulate metrics collection
+        const snapshot = systemSnapshot();
+        const recent = telemetry.recentOperations();
         return {
-            cpuUsage: Math.random() * 50 + 20, // 20-70%
-            memoryUsage: Math.random() * 40 + 30, // 30-70%
-            responseTime: Math.random() * 100 + 50, // 50-150ms
-            errorRate: Math.random() * 2 // 0-2%
+            cpuUsage: snapshot.cpuPercent,
+            memoryUsage: snapshot.memoryUsedMb !== undefined && snapshot.memoryTotalMb
+                ? snapshot.memoryUsedMb / snapshot.memoryTotalMb * 100 : undefined,
+            responseTime: recent.averageLatency,
+            errorRate: recent.errorRate * 100,
+            operations: recent.count
         };
     }
 

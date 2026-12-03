@@ -585,24 +585,87 @@ export class IntelligentAssistanceAgent implements Agent {
         // Implementation would analyze editor state for assistance triggers
     }
 
+    /** Every string found anywhere in the patterns' names and contexts, lower-cased. */
+    private patternText(patterns: UserBehaviorPattern[]): string {
+        const parts: string[] = [];
+        const walk = (value: unknown, depth: number): void => {
+            if (typeof value === 'string') {
+                parts.push(value.toLowerCase());
+            } else if (value && typeof value === 'object' && depth < 4) {
+                for (const [key, inner] of Object.entries(value)) {
+                    parts.push(key.toLowerCase());
+                    walk(inner, depth + 1);
+                }
+            }
+        };
+        for (const pattern of patterns) {
+            walk(pattern.pattern, 0);
+            walk(pattern.context, 0);
+        }
+        return parts.join(' ');
+    }
+
+    /** The names in `known` that the user's recorded behaviour mentions; none recorded means none claimed. */
+    private mentioned(patterns: UserBehaviorPattern[], known: Record<string, RegExp>): string[] {
+        const text = this.patternText(patterns);
+        return Object.keys(known).filter(name => known[name].test(text));
+    }
+
     private extractLanguageExpertise(patterns: UserBehaviorPattern[]): string[] {
-        return ['javascript', 'typescript']; // Placeholder
+        return this.mentioned(patterns, {
+            typescript: /\btypescript\b|\.tsx?\b/, javascript: /\bjavascript\b|\.jsx?\b/, python: /\bpython\b|\.py\b/,
+            java: /\bjava\b|\.java\b/, go: /\bgolang\b|\.go\b/, rust: /\brust\b|\.rs\b/, 'c++': /\bc\+\+|\.cpp\b|\.hpp\b/,
+            'c#': /\bcsharp\b|\.cs\b/, ruby: /\bruby\b|\.rb\b/, php: /\bphp\b/, scheme: /\bscheme\b|\.scm\b/
+        });
     }
 
     private extractFrameworkExpertise(patterns: UserBehaviorPattern[]): string[] {
-        return ['react', 'node']; // Placeholder
+        return this.mentioned(patterns, {
+            react: /\breact\b/, angular: /\bangular\b/, vue: /\bvue\b/, node: /\bnode(?:js)?\b/, express: /\bexpress\b/,
+            theia: /\btheia\b/, inversify: /\binversify\b/, django: /\bdjango\b/, flask: /\bflask\b/, spring: /\bspring\b/
+        });
     }
 
     private extractPatternExpertise(patterns: UserBehaviorPattern[]): string[] {
-        return ['mvc', 'observer']; // Placeholder
+        return this.mentioned(patterns, {
+            mvc: /\bmvc\b/, observer: /\bobserver\b/, singleton: /\bsingleton\b/, factory: /\bfactory\b/, strategy: /\bstrategy\b/,
+            decorator: /\bdecorator\b/, 'dependency-injection': /\bdependency[- ]injection\b|\binject\b/, repository: /\brepository\b/
+        });
     }
 
+    /**
+     * How the user works, by which kind of action their recorded patterns hold most
+     * of: debugging and testing, searching and reading, or editing and refactoring.
+     * 'unknown' when no pattern says.
+     */
     private extractProblemSolvingStyle(patterns: UserBehaviorPattern[]): string {
-        return 'analytical'; // Placeholder
+        const styles: Record<string, RegExp> = {
+            experimental: /debug|test|run|breakpoint/,
+            exploratory: /search|navigate|open|browse|quickopen/,
+            analytical: /refactor|rename|format|analy[sz]e|review/
+        };
+        let best = 'unknown', bestWeight = 0;
+        for (const [style, matcher] of Object.entries(styles)) {
+            const weight = patterns.filter(p => matcher.test(`${p.pattern} ${JSON.stringify(p.context ?? {})}`.toLowerCase()))
+                .reduce((sum, p) => sum + (p.frequency || 1), 0);
+            if (weight > bestWeight) {
+                best = style;
+                bestWeight = weight;
+            }
+        }
+        return best;
     }
 
+    /** Explanations are included unless the recorded behaviour shows them being dismissed more often than read. */
     private extractLearningPreferences(patterns: UserBehaviorPattern[]): any {
-        return { includeExplanations: true, detailLevel: 'comprehensive' }; // Placeholder
+        const weight = (matcher: RegExp) => patterns.filter(p => matcher.test(String(p.pattern).toLowerCase())).reduce((sum, p) => sum + (p.frequency || 1), 0);
+        const dismissed = weight(/dismiss|skip|close-explanation/);
+        const read = weight(/explain|documentation|hover|help/);
+        return {
+            includeExplanations: dismissed <= read,
+            detailLevel: read > dismissed * 2 && read > 0 ? 'comprehensive' : 'standard',
+            basedOnPatterns: patterns.length
+        };
     }
 
     private calculateComplexityFromPatterns(patterns: any[]): number {

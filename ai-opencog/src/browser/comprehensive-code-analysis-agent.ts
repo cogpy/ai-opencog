@@ -20,6 +20,9 @@ import { LanguageModelRequirement } from '@theia/ai-core/lib/common/language-mod
 import { WorkspaceService } from '@theia/workspace/lib/browser/workspace-service';
 import { EditorManager } from '@theia/editor/lib/browser/editor-manager';
 import { MonacoEditor } from '@theia/monaco/lib/browser/monaco-editor';
+import { FileService } from '@theia/filesystem/lib/browser/file-service';
+import URI from '@theia/core/lib/common/uri';
+import { analyzeSource, findingPenalty, layerViolations, CodeMetrics } from '../common/code-metrics';
 import * as monaco from '@theia/monaco-editor-core';
 import { OpenCogService, KnowledgeManagementService } from '../common';
 import { 
@@ -62,7 +65,8 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
         @inject(OpenCogService) private readonly openCogService: OpenCogService,
         @inject(KnowledgeManagementService) private readonly knowledgeService: KnowledgeManagementService,
         @inject(WorkspaceService) private readonly workspaceService: WorkspaceService,
-        @inject(EditorManager) private readonly editorManager: EditorManager
+        @inject(EditorManager) private readonly editorManager: EditorManager,
+        @inject(FileService) private readonly fileService: FileService
     ) {
         this.initializeCognitiveInfrastructure();
     }
@@ -368,6 +372,7 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
     }
 
     private async performSemanticAnalysis(content: string, fileUri: string): Promise<any> {
+        const metrics = analyzeSource(content);
         const patterns = await this.openCogService.recognizePatterns({
             data: content,
             context: { fileUri, analysisType: 'semantic' },
@@ -387,13 +392,21 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
         return {
             patterns,
             reasoning,
-            semanticScore: this.calculateSemanticScore(patterns),
-            abstractionLevel: this.calculateAbstractionLevel(patterns),
-            namingConsistency: this.calculateNamingConsistency(patterns)
+            // How well the code explains itself: consistent, descriptive names and enough comments.
+            semanticScore: (metrics.naming.consistency + metrics.naming.descriptive + Math.min(1, metrics.commentRatio / 0.1)) / 3,
+            abstractionLevel: this.abstractionLevel(metrics),
+            namingConsistency: metrics.naming.consistency,
+            metrics
         };
     }
 
     private async performArchitecturalAnalysis(content: string, fileUri: string): Promise<any> {
+        const metrics = analyzeSource(content);
+        const violations = layerViolations(fileUri, metrics);
+        // Few imports, and none that reach far up the tree.
+        const dependencyHealth = Math.max(0, 1 - 0.5 * Math.min(1, metrics.imports.total / 20)
+            - 0.5 * (metrics.imports.relative ? metrics.imports.deepRelative / metrics.imports.relative : 0));
+        const layerSeparation = metrics.imports.total ? 1 - violations.length / metrics.imports.total : 1;
         const patterns = await this.openCogService.recognizePatterns({
             data: content,
             context: { fileUri, analysisType: 'architectural' },
@@ -413,13 +426,15 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
         return {
             patterns,
             reasoning,
-            architectureScore: this.calculateArchitectureScore(patterns),
-            dependencyHealth: this.calculateDependencyHealth(patterns),
-            layerSeparation: this.calculateLayerSeparation(patterns)
+            architectureScore: (dependencyHealth + layerSeparation + (1 - this.complexityOf(metrics))) / 3,
+            dependencyHealth,
+            layerSeparation,
+            layerViolations: violations
         };
     }
 
     private async performSecurityAnalysis(content: string, fileUri: string): Promise<any> {
+        const vulnerabilities = analyzeSource(content).findings.filter(f => f.kind === 'security');
         const patterns = await this.openCogService.recognizePatterns({
             data: content,
             context: { fileUri, analysisType: 'security' },
@@ -439,13 +454,14 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
         return {
             patterns,
             reasoning,
-            securityScore: this.calculateSecurityScore(patterns),
-            vulnerabilities: patterns.filter(p => p.pattern.type === 'security-vulnerability'),
-            riskLevel: this.calculateRiskLevel(patterns)
+            securityScore: 1 - findingPenalty(vulnerabilities),
+            vulnerabilities,
+            riskLevel: vulnerabilities.some(f => f.severity === 'high') ? 'high' : vulnerabilities.length ? 'medium' : 'low'
         };
     }
 
     private async performPerformanceAnalysis(content: string, fileUri: string): Promise<any> {
+        const bottlenecks = analyzeSource(content).findings.filter(f => f.kind === 'performance');
         const patterns = await this.openCogService.recognizePatterns({
             data: content,
             context: { fileUri, analysisType: 'performance' },
@@ -465,9 +481,9 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
         return {
             patterns,
             reasoning,
-            performanceScore: this.calculatePerformanceScore(patterns),
-            bottlenecks: patterns.filter(p => p.pattern.type === 'performance-bottleneck'),
-            optimizationOpportunities: patterns.filter(p => p.pattern.type === 'optimization-opportunity')
+            performanceScore: 1 - findingPenalty(bottlenecks),
+            bottlenecks: bottlenecks.filter(f => f.severity !== 'low'),
+            optimizationOpportunities: bottlenecks.filter(f => f.severity === 'low')
         };
     }
 
@@ -486,8 +502,11 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
         
         return {
             teamInsights,
-            collaborativeScore: this.calculateCollaborativeScore(teamInsights),
-            teamAlignmentLevel: this.calculateTeamAlignment(content, teamInsights)
+            // How relevant the team's recorded knowledge is to this query, and how much of it this file touches.
+            collaborativeScore: teamInsights.length ? teamInsights.reduce((sum, i) => sum + (i.relevanceScore || 0), 0) / teamInsights.length : 0,
+            teamAlignmentLevel: teamInsights.length
+                ? teamInsights.filter(i => i.concept?.name && content.toLowerCase().includes(String(i.concept.name).toLowerCase())).length / teamInsights.length
+                : 0
         };
     }
 
@@ -502,7 +521,7 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
         return {
             adaptationStrategy,
             personalizedInsights: this.generatePersonalizedInsights(adaptationStrategy),
-            userBehaviorMatch: this.calculateBehaviorMatch(content, userId)
+            userBehaviorMatch: this.behaviorMatch(fileUri)
         };
     }
 
@@ -519,12 +538,13 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
         };
 
         const synthesis = await this.openCogService.reason(synthesisQuery);
+        const metrics: CodeMetrics | undefined = results.semantic?.metrics;
 
         return {
             overallScore: this.calculateOverallScore(results),
-            confidence: synthesis.confidence || 0.8,
-            complexity: this.calculateComplexityScore(results),
-            maintainability: this.calculateMaintainabilityScore(results),
+            confidence: synthesis.confidence ?? 0,
+            complexity: metrics ? this.complexityOf(metrics) : 0,
+            maintainability: metrics ? metrics.maintainabilityIndex / 100 : 0,
             keyFindings: this.extractKeyFindings(results),
             synthesis
         };
@@ -553,93 +573,82 @@ export class ComprehensiveCodeAnalysisAgent implements Agent {
         return recommendations;
     }
 
-    // Helper calculation methods
-    private calculateSemanticScore(patterns: PatternResult[]): number {
-        // Implementation would analyze semantic patterns for scoring
-        return Math.random() * 0.4 + 0.6; // Placeholder
+    // Helper calculation methods. Each is computed from the file's own measurements.
+
+    /** 0 = trivially simple, 1 = very complex: the worse of mean cyclomatic complexity (15 is "very") and nesting depth (8 is "very"). */
+    private complexityOf(metrics: CodeMetrics): number {
+        return Math.min(1, Math.max(metrics.averageFunctionComplexity / 15, metrics.maxNesting / 8));
     }
 
-    private calculateAbstractionLevel(patterns: PatternResult[]): number {
-        return Math.random() * 0.4 + 0.6; // Placeholder
+    /** The share of function code that lives in functions of 40 lines or fewer. */
+    private abstractionLevel(metrics: CodeMetrics): number {
+        const total = metrics.functions.reduce((sum, f) => sum + f.length, 0);
+        return total ? metrics.functions.filter(f => f.length <= 40).reduce((sum, f) => sum + f.length, 0) / total : 0;
     }
 
-    private calculateNamingConsistency(patterns: PatternResult[]): number {
-        return Math.random() * 0.4 + 0.6; // Placeholder
+    /** How much of what is known about the user's habits concerns files of this kind. */
+    private behaviorMatch(fileUri: string): number {
+        const patterns = Array.from(this.userBehaviorPatterns.values());
+        const extension = /\.([A-Za-z0-9]+)$/.exec(fileUri)?.[1]?.toLowerCase();
+        if (patterns.length === 0 || !extension) {
+            return 0;
+        }
+        const total = patterns.reduce((sum, p) => sum + p.confidence, 0);
+        const matching = patterns.filter(p => JSON.stringify(p.context || {}).toLowerCase().includes(extension) || p.pattern.toLowerCase().includes(extension));
+        return total ? matching.reduce((sum, p) => sum + p.confidence, 0) / total : 0;
     }
 
-    private calculateArchitectureScore(patterns: PatternResult[]): number {
-        return Math.random() * 0.4 + 0.6; // Placeholder
-    }
-
-    private calculateDependencyHealth(patterns: PatternResult[]): number {
-        return Math.random() * 0.4 + 0.6; // Placeholder
-    }
-
-    private calculateLayerSeparation(patterns: PatternResult[]): number {
-        return Math.random() * 0.4 + 0.6; // Placeholder
-    }
-
-    private calculateSecurityScore(patterns: PatternResult[]): number {
-        const vulnerabilities = patterns.filter(p => p.pattern.type === 'security-vulnerability');
-        return Math.max(0, 1 - vulnerabilities.length * 0.2);
-    }
-
-    private calculateRiskLevel(patterns: PatternResult[]): string {
-        const vulnerabilities = patterns.filter(p => p.pattern.type === 'security-vulnerability');
-        if (vulnerabilities.length === 0) return 'low';
-        if (vulnerabilities.length <= 2) return 'medium';
-        return 'high';
-    }
-
-    private calculatePerformanceScore(patterns: PatternResult[]): number {
-        const bottlenecks = patterns.filter(p => p.pattern.type === 'performance-bottleneck');
-        return Math.max(0, 1 - bottlenecks.length * 0.15);
-    }
-
-    private calculateCollaborativeScore(insights: any[]): number {
-        return Math.random() * 0.4 + 0.6; // Placeholder
-    }
-
-    private calculateTeamAlignment(content: string, insights: any[]): number {
-        return Math.random() * 0.4 + 0.6; // Placeholder
-    }
-
-    private calculateBehaviorMatch(content: string, userId: string): number {
-        return Math.random() * 0.4 + 0.6; // Placeholder
-    }
-
+    /** The mean of the layer scores that were computed; a layer that failed is left out, not assumed. */
     private calculateOverallScore(results: any): number {
         const scores = [
-            results.semantic?.semanticScore || 0.8,
-            results.architectural?.architectureScore || 0.8,
-            results.security?.securityScore || 0.8,
-            results.performance?.performanceScore || 0.8
-        ];
-        return scores.reduce((sum, score) => sum + score, 0) / scores.length;
-    }
-
-    private calculateComplexityScore(results: any): number {
-        return Math.random() * 0.4 + 0.6; // Placeholder
-    }
-
-    private calculateMaintainabilityScore(results: any): number {
-        return Math.random() * 0.4 + 0.6; // Placeholder
+            results.semantic?.semanticScore,
+            results.architectural?.architectureScore,
+            results.security?.securityScore,
+            results.performance?.performanceScore
+        ].filter((score): score is number => typeof score === 'number' && Number.isFinite(score));
+        return scores.length ? scores.reduce((sum, score) => sum + score, 0) / scores.length : 0;
     }
 
     private extractKeyFindings(results: any): any[] {
-        return []; // Placeholder
+        const findings: any[] = [];
+        for (const finding of [...(results.security?.vulnerabilities || []), ...(results.performance?.bottlenecks || [])]) {
+            findings.push({ type: `${finding.kind} (${finding.severity})`, description: `${finding.message} at line ${finding.line}`, line: finding.line, rule: finding.rule });
+        }
+        const metrics: CodeMetrics | undefined = results.semantic?.metrics;
+        for (const fn of metrics?.functions || []) {
+            if (fn.complexity > 10) {
+                findings.push({ type: 'complexity', description: `${fn.name}() at line ${fn.line} has cyclomatic complexity ${fn.complexity}`, line: fn.line });
+            }
+            if (fn.length > 60) {
+                findings.push({ type: 'length', description: `${fn.name}() at line ${fn.line} is ${fn.length} lines long`, line: fn.line });
+            }
+        }
+        for (const source of results.architectural?.layerViolations || []) {
+            findings.push({ type: 'layering', description: `Import of '${source}' crosses a layer boundary` });
+        }
+        return findings;
     }
 
     private getUserAnalysisPreferences(userId: string): any {
         return { detailLevel: 'comprehensive', focusAreas: ['security', 'performance'] };
     }
 
+    /** What the adaptation strategy held for this user recommends, as it stands. */
     private generatePersonalizedInsights(strategy: AdaptationStrategy): string[] {
-        return ['Personalized insight based on your coding patterns']; // Placeholder
+        return Object.entries(strategy?.strategy || {}).map(([key, value]) =>
+            `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`);
     }
 
+    /** The text of a file: from its open editor if there is one (unsaved edits included), else from disk. */
     private async readFileContent(fileUri: string): Promise<string> {
-        // Would use actual file reading service in real implementation
-        return `// Example content for ${fileUri}`;
+        const uri = new URI(/^[a-z][a-z0-9+.-]*:/i.test(fileUri) ? fileUri : `file://${fileUri.startsWith('/') ? '' : '/'}${fileUri}`);
+        for (const widget of this.editorManager.all || []) {
+            const editor = MonacoEditor.get(widget);
+            const model = editor?.getControl().getModel();
+            if (model && editor!.uri.toString() === uri.toString()) {
+                return model.getValue();
+            }
+        }
+        return (await this.fileService.read(uri)).value;
     }
 }

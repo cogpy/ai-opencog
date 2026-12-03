@@ -763,13 +763,59 @@ export class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
     }
 
     async executeKnowledgeQuery(query: any): Promise<any> {
-        // This would implement a more sophisticated query language
-        // For now, just return a simple result
+        // A query is a set of criteria, all of which must hold. They may be given at the
+        // top level or under `criteria`:
+        //   graphId, domain        - which graphs to search
+        //   atomType               - the atom's type, exactly
+        //   name                   - a substring of the atom's name (case-insensitive), or /regex/
+        //   minStrength, minConfidence - truth value floors
+        //   relatedTo              - an atom id: only atoms a relationship connects to it
+        //   limit                  - at most this many results (default 100)
+        // `type: 'find-relationships'` returns the matching graphs' relationships instead of atoms.
+        const started = Date.now();
+        const criteria = { ...(query?.criteria || {}), ...query };
+        const pattern = typeof criteria.name === 'string' && /^\/.*\/[a-z]*$/.test(criteria.name)
+            ? new RegExp(criteria.name.slice(1, criteria.name.lastIndexOf('/')), criteria.name.slice(criteria.name.lastIndexOf('/') + 1))
+            : undefined;
+        const limit = typeof criteria.limit === 'number' ? criteria.limit : 100;
+        const graphs = Array.from(this.knowledgeGraphs.values()).filter(graph =>
+            (!criteria.graphId || graph.id === criteria.graphId) && (!criteria.domain || graph.domain === criteria.domain));
+
+        const results: any[] = [];
+        for (const graph of graphs) {
+            if (query?.type === 'find-relationships') {
+                for (const relationship of graph.relationships as any[]) {
+                    if (results.length < limit && (!criteria.relatedTo || relationship.source === criteria.relatedTo || relationship.target === criteria.relatedTo)) {
+                        results.push({ graphId: graph.id, relationship });
+                    }
+                }
+                continue;
+            }
+            const related = criteria.relatedTo
+                ? new Set((graph.relationships as any[]).flatMap(r => r.source === criteria.relatedTo ? [r.target] : r.target === criteria.relatedTo ? [r.source] : []))
+                : undefined;
+            for (const atom of graph.atoms) {
+                if (results.length >= limit) {
+                    break;
+                }
+                const name = atom.name || '';
+                if ((criteria.atomType && atom.type !== criteria.atomType)
+                    || (pattern && !pattern.test(name))
+                    || (!pattern && typeof criteria.name === 'string' && !name.toLowerCase().includes(criteria.name.toLowerCase()))
+                    || (typeof criteria.minStrength === 'number' && (atom.truthValue?.strength ?? 0) < criteria.minStrength)
+                    || (typeof criteria.minConfidence === 'number' && (atom.truthValue?.confidence ?? 0) < criteria.minConfidence)
+                    || (related && !(atom.id && related.has(atom.id)))) {
+                    continue;
+                }
+                results.push({ graphId: graph.id, atom });
+            }
+        }
         return {
             query,
-            results: [],
-            executionTime: Date.now(),
-            message: 'Query execution not yet implemented'
+            results,
+            graphsSearched: graphs.length,
+            // Milliseconds the query took.
+            executionTime: Date.now() - started
         };
     }
 

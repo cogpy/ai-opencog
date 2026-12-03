@@ -29,6 +29,15 @@ import {
     ProductionConfig,
     HealthCheckResult
 } from '../common/production-optimization-types';
+import { telemetry } from '../common/telemetry';
+import { measureNodeProcess } from './system-probe';
+
+/**
+ * A check of one service: it performs a real call on the service and throws if
+ * the service is not working. It may return details, and may mark the service
+ * degraded by returning `{ degraded: true, ... }`.
+ */
+export type HealthProbe = () => Promise<Record<string, any> | void> | Record<string, any> | void;
 
 /**
  * Implementation of the production optimization service
@@ -56,6 +65,14 @@ export class ProductionOptimizationServiceImpl implements ProductionOptimization
     readonly onMetricsCollected: Event<ProductionMetrics> = this.onMetricsCollectedEmitter.event;
 
     private monitoringIntervals: NodeJS.Timeout[] = [];
+    private readonly healthProbes = new Map<string, HealthProbe>();
+    private cacheEvictions = 0;
+    private peakMemoryMb = 0;
+
+    /** Register the check that decides a service's health. The backend module registers one per cognitive service. */
+    registerHealthProbe(service: string, probe: HealthProbe): void {
+        this.healthProbes.set(service, probe);
+    }
 
     constructor(
         @inject(ILogger) protected readonly logger: ILogger
@@ -86,6 +103,16 @@ export class ProductionOptimizationServiceImpl implements ProductionOptimization
     }
 
     async getStats(): Promise<ProductionStats> {
+        const totals = telemetry.operationsTotal;
+        this.peakMemoryMb = Math.max(this.peakMemoryMb, process.memoryUsage().rss / (1024 * 1024));
+        this.stats = {
+            uptime: Math.floor((Date.now() - this.startTime) / 1000),
+            totalRequests: totals.count,
+            avgResponseTime: totals.averageLatency,
+            peakMemoryUsage: this.peakMemoryMb,
+            errorCount: totals.failed,
+            successCount: totals.count - totals.failed
+        };
         return { ...this.stats };
     }
 
@@ -182,16 +209,16 @@ export class ProductionOptimizationServiceImpl implements ProductionOptimization
         const currentSize = this.calculateCacheSize();
         const entryCount = this.cache.size;
         
-        // Calculate hit/miss rates (simplified)
-        const hitRate = this.stats.successCount / Math.max(this.stats.totalRequests, 1) * 100;
-        const missRate = 100 - hitRate;
+        // Hits and misses as the cognitive services recorded them; both 0 before any lookup.
+        const hitRate = telemetry.cacheHitRate * 100;
+        const missRate = telemetry.cacheLookups ? 100 - hitRate : 0;
         
         return {
             currentSize,
             entryCount,
             hitRate,
             missRate,
-            evictions: 0, // Would track actual evictions in production
+            evictions: this.cacheEvictions,
             memoryPressure: (currentSize / this.config.cache.maxSize) * 100
         };
     }
@@ -282,41 +309,46 @@ export class ProductionOptimizationServiceImpl implements ProductionOptimization
 
     private async collectMetrics(): Promise<ProductionMetrics> {
         const memUsage = process.memoryUsage();
-        const cpuUsage = process.cpuUsage();
-        
+        this.peakMemoryMb = Math.max(this.peakMemoryMb, memUsage.rss / (1024 * 1024));
+        const system = measureNodeProcess();
+        const operations = telemetry.recentOperations();
+
         return {
             performance: {
-                cpuUsage: this.calculateCpuUsagePercent(cpuUsage),
+                // Percent of one core since the previous sample; 0 on the first, which has no interval to measure.
+                cpuUsage: Math.min(100, system.cpuPercent ?? 0),
                 memoryUsage: memUsage.heapUsed / (1024 * 1024), // MB
                 memoryPercent: (memUsage.heapUsed / memUsage.heapTotal) * 100,
-                responseTime: this.calculateAverageResponseTime(),
-                throughput: this.calculateThroughput(),
-                errorRate: this.calculateErrorRate()
+                // The cognitive operations of the last minute: mean latency, count per second, share that failed.
+                responseTime: operations.averageLatency,
+                throughput: operations.count / 60,
+                errorRate: operations.errorRate * 100
             },
             resources: {
                 activeConnections: this.getActiveConnectionCount(),
-                queueDepth: 0, // Would track actual queue depth
-                cacheHitRate: this.calculateCacheHitRate(),
-                dbPoolUtilization: 0 // Would track actual DB pool usage
+                // Operations started and not yet finished, where a service reports them.
+                queueDepth: telemetry.gauge('pendingOperations') ?? 0,
+                cacheHitRate: telemetry.cacheHitRate * 100,
+                // This extension holds no database pool.
+                dbPoolUtilization: 0
             },
             cognitive: {
-                activeReasoningTasks: 0, // Would track from reasoning services
-                learningOpsPerMinute: 0, // Would track from learning services
-                atomSpaceSize: 0, // Would track from AtomSpace
-                kbQueriesPerSecond: 0 // Would track from knowledge management
+                activeReasoningTasks: telemetry.gauge('activeReasoningTasks') ?? 0,
+                learningOpsPerMinute: telemetry.ratePerMinute('learning'),
+                atomSpaceSize: telemetry.gauge('atomSpaceSize') ?? 0,
+                // Every reasoning call queries the knowledge base.
+                kbQueriesPerSecond: telemetry.ratePerMinute('reasoning') / 60
             },
             timestamp: Date.now()
         };
     }
 
     private async performHealthCheck(): Promise<SystemHealth> {
-        const services: HealthCheckResult[] = [
-            await this.checkServiceHealth('opencog-service'),
-            await this.checkServiceHealth('knowledge-management'),
-            await this.checkServiceHealth('reasoning-engines'),
-            await this.checkServiceHealth('learning-services'),
-            await this.checkServiceHealth('distributed-reasoning')
-        ];
+        // The process itself is always checked; each registered service is checked by its probe.
+        const services = [await this.checkProcessHealth()];
+        for (const [name, probe] of this.healthProbes) {
+            services.push(await this.checkServiceHealth(name, probe));
+        }
 
         const overallStatus = services.every(s => s.status === 'healthy') ? 'healthy' :
                              services.some(s => s.status === 'unhealthy') ? 'unhealthy' : 'degraded';
@@ -329,17 +361,31 @@ export class ProductionOptimizationServiceImpl implements ProductionOptimization
         };
     }
 
-    private async checkServiceHealth(serviceName: string): Promise<HealthCheckResult> {
+    /** How long the event loop takes to get round to a callback, and how full the heap is. */
+    private async checkProcessHealth(): Promise<HealthCheckResult> {
         const startTime = Date.now();
-        
+        await new Promise<void>(resolve => setImmediate(resolve));
+        const eventLoopDelay = Date.now() - startTime;
+        const memory = process.memoryUsage();
+        const heapPercent = memory.heapUsed / memory.heapTotal * 100;
+        return {
+            service: 'process',
+            status: eventLoopDelay > 1000 ? 'unhealthy' : eventLoopDelay > 100 ? 'degraded' : 'healthy',
+            responseTime: eventLoopDelay,
+            details: { eventLoopDelayMs: eventLoopDelay, heapPercent, rssMb: memory.rss / (1024 * 1024) },
+            timestamp: Date.now()
+        };
+    }
+
+    private async checkServiceHealth(serviceName: string, probe: HealthProbe): Promise<HealthCheckResult> {
+        const startTime = Date.now();
         try {
-            // Simulate health check - in real implementation, would check actual service
-            await new Promise(resolve => setTimeout(resolve, Math.random() * 10));
-            
+            const details = (await probe()) || undefined;
             return {
                 service: serviceName,
-                status: 'healthy',
+                status: details?.degraded ? 'degraded' : 'healthy',
                 responseTime: Date.now() - startTime,
+                details,
                 timestamp: Date.now()
             };
         } catch (error) {
@@ -415,28 +461,29 @@ export class ProductionOptimizationServiceImpl implements ProductionOptimization
     }
 
     private async optimizeConnections(): Promise<OptimizationResult> {
-        // Simulate connection optimization
+        // This service holds no connection pool, so there is nothing for it to tune: it reports what is open.
         return {
             type: 'network',
-            optimization: 'Connection pooling optimization',
-            improvement: 15,
+            optimization: 'No connection pool is managed here; nothing was changed',
+            improvement: 0,
             resourceSavings: {
-                connections: 10,
-                memoryMB: 5
+                connections: 0,
+                openConnections: this.getActiveConnectionCount()
             },
             timestamp: Date.now()
         };
     }
 
     private async optimizeQueries(): Promise<OptimizationResult> {
-        // Simulate query optimization
+        // Queries are answered from memory; what can be done for them here is to drop stale cached results.
+        const before = this.cache.size;
+        this.cleanupExpiredCache();
         return {
             type: 'database',
-            optimization: 'Query performance optimization',
-            improvement: 25,
+            optimization: 'Dropped expired cached query results',
+            improvement: before > 0 ? (before - this.cache.size) / before * 100 : 0,
             resourceSavings: {
-                queryTime: 100,
-                cpuUsage: 10
+                cacheEntries: before - this.cache.size
             },
             timestamp: Date.now()
         };
@@ -464,41 +511,28 @@ export class ProductionOptimizationServiceImpl implements ProductionOptimization
         for (const [key, entry] of this.cache) {
             if (now - entry.timestamp > entry.ttl) {
                 this.cache.delete(key);
+                this.cacheEvictions++;
             }
         }
     }
 
+    /** The cache's size in MB, from the serialised length of what it holds. */
     private calculateCacheSize(): number {
-        // Simplified cache size calculation in MB
-        return this.cache.size * 0.1; // Assume 0.1MB per entry
+        let bytes = 0;
+        for (const [key, entry] of this.cache) {
+            try {
+                bytes += key.length * 2 + (JSON.stringify(entry.data)?.length ?? 0) * 2;
+            } catch {
+                // Not serialisable (a cycle): its size is unknown and not counted.
+            }
+        }
+        return bytes / (1024 * 1024);
     }
 
-    private calculateCpuUsagePercent(cpuUsage: NodeJS.CpuUsage): number {
-        // Simplified CPU usage calculation
-        return Math.min((cpuUsage.user + cpuUsage.system) / 1000000, 100);
-    }
-
-    private calculateAverageResponseTime(): number {
-        // Simplified response time calculation
-        return 50 + Math.random() * 50; // 50-100ms
-    }
-
-    private calculateThroughput(): number {
-        // Simplified throughput calculation
-        return Math.floor(this.stats.totalRequests / Math.max((Date.now() - this.startTime) / 1000, 1));
-    }
-
-    private calculateErrorRate(): number {
-        return (this.stats.errorCount / Math.max(this.stats.totalRequests, 1)) * 100;
-    }
-
+    /** Sockets this process has open, as Node reports its active resources. */
     private getActiveConnectionCount(): number {
-        // Simplified connection count
-        return 10 + Math.floor(Math.random() * 20);
-    }
-
-    private calculateCacheHitRate(): number {
-        return (this.stats.successCount / Math.max(this.stats.totalRequests, 1)) * 100;
+        const resources: string[] = (process as any).getActiveResourcesInfo?.() ?? [];
+        return resources.filter(resource => resource === 'TCPSocketWrap').length;
     }
 
     private convertToCsv(metrics: ProductionMetrics[]): string {

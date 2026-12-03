@@ -435,12 +435,31 @@ export class InductiveReasoningServiceImpl implements InductiveReasoningService 
      * Check if pattern applies to example
      */
     private patternAppliesTo(pattern: any, example: any): boolean {
-        // Simple heuristic - in practice would be more sophisticated
+        const tokens = (value: unknown): string[] => {
+            const text = typeof value === 'string' ? value : JSON.stringify(value ?? '') || '';
+            return text.toLowerCase().split(/[^a-z0-9]+/).filter(token => token.length > 1);
+        };
         if (typeof example === 'string' && pattern.name) {
             return example.toLowerCase().includes(pattern.name.toLowerCase().split('_')[0]);
         }
-        
-        return Math.random() > 0.3; // Placeholder - would implement proper matching
+        // A structured example: the pattern applies when the example has the pattern's
+        // type, or carries every element of the pattern's structure, or (failing both)
+        // most of the words of the pattern's name.
+        if (example && typeof example === 'object') {
+            if (pattern.type && (example.type === pattern.type || example.kind === pattern.type)) {
+                return true;
+            }
+            const have = new Set(tokens(example));
+            if (Array.isArray(pattern.structure) && pattern.structure.length > 0) {
+                const parts = pattern.structure.map((part: unknown) => tokens(part));
+                return parts.every((part: string[]) => part.length === 0 || part.every(token => have.has(token)));
+            }
+            const words = tokens(pattern.name).filter(word => !/^\d+$/.test(word));
+            if (words.length > 0) {
+                return words.filter(word => have.has(word)).length / words.length >= 0.5;
+            }
+        }
+        return false;
     }
 
     /**

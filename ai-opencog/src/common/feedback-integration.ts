@@ -60,6 +60,11 @@ export interface LearningObjective {
     status: 'active' | 'completed' | 'paused';
     progress: number;
     deadline?: number;
+    /** When the objective was set, and the average rating at that moment: progress is measured from here. */
+    createdAt?: number;
+    baselineValue?: number;
+    /** Rated feedback received since the objective was set; progress is 0 until there is some. */
+    samples?: number;
 }
 
 export interface ContinuousImprovement {
@@ -587,39 +592,91 @@ export class FeedbackIntegration {
         const objectiveId = `obj_${insight.description.replace(/\s+/g, '_').toLowerCase()}`;
         
         if (!this.learningObjectives.has(objectiveId)) {
+            const baseline = this.averageRating(0, Date.now());
             this.learningObjectives.set(objectiveId, {
                 id: objectiveId,
                 name: insight.description,
                 description: insight.action || 'Improve based on user feedback',
                 metrics: ['user_satisfaction', 'error_rate'],
                 targetValue: 4.0,
-                currentValue: 0,
+                currentValue: baseline.average,
                 status: 'active',
-                progress: 0
+                progress: 0,
+                createdAt: Date.now(),
+                baselineValue: baseline.average,
+                samples: 0
             });
         }
     }
 
+    /** The mean explicit rating of all feedback received in a time range, and how many ratings that is. */
+    private averageRating(start: number, end: number): { average: number; count: number } {
+        let sum = 0, count = 0;
+        for (const userFeedback of this.feedbackHistory.values()) {
+            for (const feedback of userFeedback) {
+                if (typeof feedback.rating === 'number' && feedback.timestamp >= start && feedback.timestamp <= end) {
+                    sum += feedback.rating;
+                    count++;
+                }
+            }
+        }
+        return { average: count ? sum / count : 0, count };
+    }
+
+    /**
+     * An objective's progress is how far the average rating has moved from where it
+     * stood when the objective was set towards the target, using only the ratings
+     * received since. With no ratings since, there is nothing to measure and it stays where it was.
+     */
     private async updateObjectiveProgress(): Promise<void> {
         for (const objective of this.learningObjectives.values()) {
-            // Simulate progress updates
-            objective.progress = Math.min(100, objective.progress + Math.random() * 10);
+            if (objective.status !== 'active') {
+                continue;
+            }
+            const since = this.averageRating((objective.createdAt ?? 0) + 1, Date.now());
+            objective.samples = since.count;
+            if (since.count === 0) {
+                continue;
+            }
+            const baseline = objective.baselineValue ?? 0;
+            objective.currentValue = since.average;
+            const span = objective.targetValue - baseline;
+            objective.progress = span > 0
+                ? Math.max(0, Math.min(100, (since.average - baseline) / span * 100))
+                : (since.average >= objective.targetValue ? 100 : 0);
             if (objective.progress >= 100) {
                 objective.status = 'completed';
             }
         }
     }
 
+    /**
+     * Start an experiment: a change whose effect is judged by the ratings received
+     * while it runs against the ratings of the same length of time before it.
+     */
+    startExperiment(name: string, hypothesis: string, durationMs = 7 * 24 * 60 * 60 * 1000): string {
+        const id = `exp_${this.activeExperiments.size + 1}_${name.replace(/\s+/g, '_').toLowerCase()}`;
+        this.activeExperiments.set(id, { id, name, hypothesis, startDate: Date.now(), durationMs, status: 'running' });
+        return id;
+    }
+
     private async updateExperiments(): Promise<void> {
-        // Update active experiments
         for (const experiment of this.activeExperiments.values()) {
             if (experiment.status === 'running') {
-                // Check if experiment should be completed
                 const duration = Date.now() - experiment.startDate;
-                if (duration > 7 * 24 * 60 * 60 * 1000) { // 7 days
+                if (duration > (experiment.durationMs ?? 7 * 24 * 60 * 60 * 1000)) {
                     experiment.status = 'completed';
                     experiment.endDate = Date.now();
-                    experiment.results = { success: Math.random() > 0.5 };
+                    const before = this.averageRating(experiment.startDate - duration, experiment.startDate - 1);
+                    const during = this.averageRating(experiment.startDate, experiment.endDate);
+                    experiment.results = {
+                        ratingBefore: before.average,
+                        ratingDuring: during.average,
+                        samplesBefore: before.count,
+                        samplesDuring: during.count,
+                        // Undefined when either period has no ratings: there is then nothing to compare.
+                        success: before.count > 0 && during.count > 0 ? during.average > before.average : undefined
+                    };
                 }
             }
         }

@@ -15,6 +15,7 @@
 // *****************************************************************************
 
 import { ContainerModule } from 'inversify';
+import { installNodeSystemProbe } from './system-probe';
 import { ConnectionHandler, RpcConnectionHandler } from '@theia/core/lib/common/messaging';
 import { 
     OPENCOG_SERVICE_PATH,
@@ -61,6 +62,7 @@ import { AdvancedLearningServiceImpl } from './advanced-learning-service';
 // Phase 5 distributed reasoning
 import { DistributedReasoningServiceImpl } from './distributed-reasoning-service-impl';
 // Phase 5 production optimization
+import { telemetry } from '../common/telemetry';
 import { ProductionOptimizationServiceImpl } from './production-optimization-service-impl';
 // Phase 7 analytics services
 import { CodeAnalyticsServiceImpl } from './analytics/code-analytics-service-impl';
@@ -74,6 +76,9 @@ import {
     InsightGenerationService,
     InsightGenerationServicePath
 } from '../common/analytics';
+
+// The monitoring services measure this process through the operating system.
+installNodeSystemProbe();
 
 export default new ContainerModule(bind => {
     bind(OpenCogServiceSymbol).to(AtomSpaceService).inSingletonScope();
@@ -105,7 +110,29 @@ export default new ContainerModule(bind => {
     bind(DistributedReasoningServiceSymbol).to(DistributedReasoningServiceImpl).inSingletonScope();
     
     // Phase 5: Bind production optimization service
-    bind(ProductionOptimizationServiceSymbol).to(ProductionOptimizationServiceImpl).inSingletonScope();
+    bind(ProductionOptimizationServiceSymbol).to(ProductionOptimizationServiceImpl).inSingletonScope()
+        .onActivation((ctx, service: ProductionOptimizationServiceImpl) => {
+            // Each cognitive service is judged healthy by a real call on it, resolved when the check runs.
+            const get = <T>(id: symbol) => ctx.container.get<T>(id);
+            service.registerHealthProbe('opencog-service', async () => ({ atoms: await get<any>(OpenCogServiceSymbol).getAtomSpaceSize() }));
+            service.registerHealthProbe('knowledge-management', async () => ({ graphs: (await get<any>(KnowledgeManagementServiceSymbol).getKnowledgeGraphs()).length }));
+            service.registerHealthProbe('reasoning-engines', async () => {
+                await get<any>(DeductiveReasoningServiceSymbol);
+                await get<any>(InductiveReasoningServiceSymbol);
+                await get<any>(AbductiveReasoningServiceSymbol);
+                const engines = telemetry.reasoningEngines().map(id => ({ id, ...telemetry.reasoningStats(id) }));
+                const calls = engines.reduce((sum, e) => sum + e.totalInferences, 0);
+                const failures = engines.reduce((sum, e) => sum + e.failedInferences, 0);
+                // Degraded when more than half of the reasoning calls recorded so far failed.
+                return { calls, failures, degraded: calls >= 5 && failures / calls > 0.5 };
+            });
+            service.registerHealthProbe('learning-services', async () => ({ models: (await get<any>(AdvancedLearningServiceSymbol).getStats()).totalModels }));
+            service.registerHealthProbe('distributed-reasoning', async () => {
+                const health = await get<any>(DistributedReasoningServiceSymbol).healthCheck();
+                return { issues: health.issues ?? [], degraded: !health.healthy };
+            });
+            return service;
+        });
     
     // Phase 7: Bind analytics services
     bind(CodeAnalyticsService).to(CodeAnalyticsServiceImpl).inSingletonScope();

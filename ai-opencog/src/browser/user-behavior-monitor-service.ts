@@ -49,6 +49,9 @@ export class UserBehaviorMonitorService implements Disposable {
     private sessionId: string;
     private userId = 'default-user'; // In real implementation, get from auth service
     private commandStartTimes = new Map<string, number>();
+    /** How often each command has run this session, and the files most recently touched. */
+    private commandCounts = new Map<string, number>();
+    private recentFiles: Array<{ fileName: string; timestamp: number }> = [];
     private lastEditorActivity = Date.now();
     
     constructor(
@@ -172,6 +175,7 @@ export class UserBehaviorMonitorService implements Disposable {
             this.commandRegistry.onDidExecuteCommand(event => {
                 const startTime = this.commandStartTimes.get(event.commandId);
                 this.commandStartTimes.delete(event.commandId);
+                this.commandCounts.set(event.commandId, (this.commandCounts.get(event.commandId) || 0) + 1);
                 this.emitBehaviorEvent('command-execute', 'command', {
                     command: event.commandId,
                     args: event.args.length,
@@ -190,6 +194,7 @@ export class UserBehaviorMonitorService implements Disposable {
             this.disposables.push(
                 this.fileService.onDidFilesChange(event => {
                     for (const change of event.changes) {
+                        this.noteFileAccess(change.resource.path.base);
                         this.emitBehaviorEvent('file-change', 'file', {
                             uri: change.resource.toString(),
                             type: change.type,
@@ -350,24 +355,20 @@ export class UserBehaviorMonitorService implements Disposable {
         }
     }
 
+    /** The commands run this session and how many times each. Empty until one runs. */
     private getCommandFrequency(): Record<string, number> {
-        // In a real implementation, this would track command usage over time
-        // For now, return a simple mock
-        return {
-            'file.save': 25,
-            'editor.action.formatDocument': 12,
-            'workbench.action.quickOpen': 8
-        };
+        return Object.fromEntries(this.commandCounts);
     }
 
+    private noteFileAccess(fileName: string): void {
+        this.recentFiles = this.recentFiles.filter(entry => entry.fileName !== fileName);
+        this.recentFiles.unshift({ fileName, timestamp: Date.now() });
+        this.recentFiles.length = Math.min(this.recentFiles.length, 20);
+    }
+
+    /** The files changed this session, most recent first. */
     private getRecentFileAccess(): Array<{ fileName: string; timestamp: number }> {
-        // In a real implementation, this would track recent file access
-        // For now, return a simple mock
-        return [
-            { fileName: 'main.ts', timestamp: Date.now() - 60000 },
-            { fileName: 'utils.ts', timestamp: Date.now() - 120000 },
-            { fileName: 'types.ts', timestamp: Date.now() - 180000 }
-        ];
+        return this.recentFiles.slice();
     }
 
     private generateSessionId(): string {

@@ -66,7 +66,7 @@ export class FrontendCommunityEnhancementService extends CommunityEnhancementSer
         try {
             const contributionId = await this.submitContribution(contribution);
             
-            // If files are provided, simulate file upload
+            // Files are read and stored with the contribution.
             if (files && files.length > 0) {
                 await this.uploadContributionFiles(contributionId, files);
             }
@@ -221,28 +221,20 @@ export class FrontendCommunityEnhancementService extends CommunityEnhancementSer
     }
 
     private async uploadContributionFiles(contributionId: string, files: File[]): Promise<void> {
-        // Simulate file upload process
-        console.log(`Uploading ${files.length} files for contribution ${contributionId}`);
-        
+        const allowedTypes = ['.js', '.ts', '.json', '.md', '.txt', '.yml', '.yaml'];
         for (const file of files) {
             // Validate file size (max 10MB)
             if (file.size > 10 * 1024 * 1024) {
                 throw new Error(`File ${file.name} is too large. Maximum size is 10MB.`);
             }
-            
-            // Validate file type
-            const allowedTypes = ['.js', '.ts', '.json', '.md', '.txt', '.yml', '.yaml'];
             const fileExtension = file.name.toLowerCase().substring(file.name.lastIndexOf('.'));
-            
             if (!allowedTypes.includes(fileExtension)) {
                 throw new Error(`File type ${fileExtension} is not allowed for ${file.name}`);
             }
         }
-        
-        // Simulate upload delay
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        
-        console.log(`Successfully uploaded ${files.length} files for contribution ${contributionId}`);
+        // Every file passed validation: read each one and keep its text with the contribution.
+        const stored = await Promise.all(files.map(async file => ({ name: file.name, size: file.size, content: await file.text() })));
+        await this.attachContributionFiles(contributionId, stored);
     }
 
     private showNotification(type: 'success' | 'error' | 'info', message: string): void {

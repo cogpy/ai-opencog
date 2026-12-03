@@ -201,10 +201,8 @@ export class AdvancedReasoningAgent implements Agent {
 
     private async initializeSolutionTracking(): Promise<void> {
         // Initialize tracking of solution effectiveness
-        // This would load from persistent storage in a real implementation
-        this.solutionEffectiveness.set('divide-and-conquer', 0.85);
-        this.solutionEffectiveness.set('root-cause-analysis', 0.90);
-        this.solutionEffectiveness.set('proof-of-concept', 0.75);
+        // Nothing is known about any approach until an outcome is recorded for it.
+        this.solutionEffectiveness.clear();
     }
 
     /**

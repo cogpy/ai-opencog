@@ -44,6 +44,9 @@ import {
     DistributedReasoningEvents
 } from '../common/distributed-reasoning-types';
 import { ReasoningQuery, ReasoningResult } from '../common/opencog-types';
+import { ReasoningNodeWorker } from '../common/distributed-reasoning-service';
+import { ReasoningNodeWorkerImpl } from './reasoning-node-worker';
+import { PLNReasoningEngine, PatternMatchingEngine, CodeAnalysisReasoningEngine } from './reasoning-engines';
 
 /**
  * Implementation of the distributed reasoning service
@@ -174,6 +177,7 @@ export class DistributedReasoningServiceImpl implements DistributedReasoningServ
      * Deregister a reasoning node
      */
     async deregisterNode(nodeId: string): Promise<boolean> {
+        this.workers.delete(nodeId);
         const node = this.nodeRegistry.get(nodeId);
         if (node) {
             this.nodeRegistry.delete(nodeId);
@@ -330,6 +334,11 @@ export class DistributedReasoningServiceImpl implements DistributedReasoningServ
             task.status = 'assigned';
             this.taskQueue.set(task.id, task);
 
+            // With no node registered at all, this process is the node.
+            if (this.nodeRegistry.size === 0) {
+                await this.registerLocalNode();
+            }
+
             // Select appropriate nodes for the task
             const selectedNodes = await this.selectNodesForTask(task);
             if (selectedNodes.length === 0) {
@@ -394,8 +403,7 @@ export class DistributedReasoningServiceImpl implements DistributedReasoningServ
         const promises = nodes.map(async (node): Promise<NodeReasoningResult> => {
             const startTime = Date.now();
             try {
-                // Simulate reasoning execution (in real implementation, would call node endpoint)
-                const result = await this.simulateNodeExecution(node, task.query);
+                const result = await this.executeOnNode(node, task.query, task.constraints);
                 const executionTime = Date.now() - startTime;
 
                 // Update node performance
@@ -604,22 +612,51 @@ export class DistributedReasoningServiceImpl implements DistributedReasoningServ
         return Math.max(0, 1 - variance);
     }
 
-    private async simulateNodeExecution(node: ReasoningNode, query: ReasoningQuery): Promise<ReasoningResult> {
-        // Simulate processing delay based on node performance
-        const delay = node.performance.averageResponseTime || 100;
-        await new Promise(resolve => setTimeout(resolve, delay));
+    /** The workers that carry out tasks, by node id. */
+    private readonly workers = new Map<string, ReasoningNodeWorker>();
 
-        // Simulate reasoning result
-        return {
-            conclusion: [],
-            confidence: 0.7 + Math.random() * 0.3, // Random confidence between 0.7-1.0
-            explanation: `Reasoning result from node ${node.id}`,
-            metadata: {
-                nodeId: node.id,
-                capabilities: node.capabilities,
-                processingTime: delay
-            }
-        };
+    /** The endpoint of a node that runs inside this process. */
+    static readonly LOCAL_ENDPOINT = 'local';
+
+    /**
+     * Give a registered node the worker that executes its tasks. A node without a
+     * worker cannot run anything: no network transport to remote endpoints is
+     * implemented, so a node is usable when it is local or has a worker attached.
+     */
+    attachWorker(nodeId: string, worker: ReasoningNodeWorker): void {
+        if (!this.nodeRegistry.has(nodeId)) {
+            throw new Error(`Node ${nodeId} is not registered`);
+        }
+        this.workers.set(nodeId, worker);
+    }
+
+    /** Register a node that reasons inside this process, with the real reasoning engines. */
+    async registerLocalNode(worker?: ReasoningNodeWorker): Promise<string> {
+        const local = worker ?? this.createLocalWorker();
+        const nodeId = await this.registerNode({
+            endpoint: DistributedReasoningServiceImpl.LOCAL_ENDPOINT,
+            capabilities: local.getCapabilities(),
+            metadata: { local: true }
+        });
+        this.workers.set(nodeId, local);
+        return nodeId;
+    }
+
+    private createLocalWorker(): ReasoningNodeWorker {
+        return new ReasoningNodeWorkerImpl(this.logger, new PLNReasoningEngine(), new PatternMatchingEngine(), new CodeAnalysisReasoningEngine());
+    }
+
+    /** Run the query on the node's worker. This is the node's own reasoning, not a stand-in for it. */
+    private async executeOnNode(node: ReasoningNode, query: ReasoningQuery, constraints?: any): Promise<ReasoningResult> {
+        let worker = this.workers.get(node.id);
+        if (!worker && node.endpoint === DistributedReasoningServiceImpl.LOCAL_ENDPOINT) {
+            worker = this.createLocalWorker();
+            this.workers.set(node.id, worker);
+        }
+        if (!worker) {
+            throw new Error(`Node ${node.id} at '${node.endpoint}' has no worker attached, and no transport to remote nodes is implemented`);
+        }
+        return worker.executeTask(query, constraints);
     }
 
     private updateNodePerformance(nodeId: string, executionTime: number, success: boolean): void {

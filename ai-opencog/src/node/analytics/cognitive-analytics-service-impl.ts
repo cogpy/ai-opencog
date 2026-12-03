@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
 // *****************************************************************************
 
+import { telemetry } from '../../common/telemetry';
 import { injectable, inject } from '@theia/core/shared/inversify';
 import {
     CognitiveAnalyticsService,
@@ -52,7 +53,8 @@ export class CognitiveAnalyticsServiceImpl implements CognitiveAnalyticsService 
             learningConvergence: await this.calculateAverageLearningConvergence(),
             predictionAccuracy: await this.calculateAveragePredictionAccuracy(),
             knowledgeGraphSize: await this.getKnowledgeGraphSize(),
-            activePatterns: await this.getActivePatternCount()
+            activePatterns: await this.getActivePatternCount(),
+            samples: this.sampleCounts()
         };
 
         // Store in history
@@ -64,99 +66,101 @@ export class CognitiveAnalyticsServiceImpl implements CognitiveAnalyticsService 
         return metrics;
     }
 
+    /**
+     * What a reasoning engine has done, from the telemetry its calls record.
+     * `accuracy` is the share of its inferences that users rated helpful; with no
+     * ratings it is 0 and `ratedInferences` is 0.
+     */
     async getReasoningEngineMetrics(engineId: string): Promise<ReasoningEngineMetrics> {
-        // Get metrics for a specific reasoning engine
-        // In production, this would query the actual engine's performance data
-        
-        const baseAccuracy = 0.85;
-        const variance = (Math.random() - 0.5) * 0.1;
-
+        const stats = telemetry.reasoningStats(engineId);
         return {
             engineId,
-            accuracy: Math.max(0, Math.min(1, baseAccuracy + variance)),
-            averageConfidence: 0.78 + (Math.random() * 0.15),
-            averageLatency: 50 + Math.random() * 100,
-            successRate: 0.92 + (Math.random() * 0.07),
-            totalInferences: Math.floor(1000 + Math.random() * 5000),
-            failedInferences: Math.floor(Math.random() * 100)
+            accuracy: stats.accuracy,
+            averageConfidence: stats.averageConfidence,
+            averageLatency: stats.averageLatency,
+            successRate: stats.successRate,
+            totalInferences: stats.totalInferences,
+            failedInferences: stats.failedInferences,
+            ratedInferences: stats.ratedInferences
         };
     }
 
+    /** One entry per engine that has run. */
     async getAllReasoningEngineMetrics(): Promise<ReasoningEngineMetrics[]> {
-        // Get metrics for all reasoning engines
-        const engines = ['pln-deductive', 'pln-inductive', 'pln-abductive', 'pattern-matching', 'code-analysis'];
-        
-        return Promise.all(engines.map(engineId => this.getReasoningEngineMetrics(engineId)));
+        return Promise.all(telemetry.reasoningEngines().map(engineId => this.getReasoningEngineMetrics(engineId)));
     }
 
     async getLearningAlgorithmMetrics(algorithmId: string): Promise<LearningAlgorithmMetrics> {
-        // Get metrics for a specific learning algorithm
-        
+        const stats = telemetry.learningStats(algorithmId);
         return {
             algorithmId,
-            convergenceRate: 0.75 + (Math.random() * 0.2),
-            accuracy: 0.82 + (Math.random() * 0.15),
-            trainingTime: 500 + Math.random() * 2000,
-            sampleSize: Math.floor(1000 + Math.random() * 9000),
-            overfittingRisk: Math.random() * 0.3
+            convergenceRate: stats.convergenceRate,
+            accuracy: stats.accuracy,
+            trainingTime: stats.trainingTime,
+            sampleSize: stats.sampleSize,
+            overfittingRisk: stats.overfittingRisk,
+            runs: stats.runs,
+            measuredRuns: stats.accuracyRuns
         };
     }
 
+    /** One entry per algorithm that has been run. */
     async getAllLearningAlgorithmMetrics(): Promise<LearningAlgorithmMetrics[]> {
-        // Get metrics for all learning algorithms
-        const algorithms = [
-            'supervised-classification',
-            'supervised-regression',
-            'unsupervised-clustering',
-            'reinforcement-q-learning',
-            'neural-network',
-            'ensemble-random-forest'
-        ];
-        
-        return Promise.all(algorithms.map(algorithmId => this.getLearningAlgorithmMetrics(algorithmId)));
+        return Promise.all(telemetry.learningAlgorithms().map(algorithmId => this.getLearningAlgorithmMetrics(algorithmId)));
     }
 
+    /**
+     * How well the system has adapted to a user, from that user's own feedback and
+     * the adaptation strategies held for them. Workflow improvement is not measured
+     * by anything in this extension, so it is reported as 0.
+     */
     async getUserAdaptationMetrics(userId: string): Promise<UserAdaptationMetrics> {
-        // Get user behavior adaptation metrics
-        
+        const user = telemetry.userStats(userId);
+        let adaptationScore = 0;
+        try {
+            const strategies: Array<{ effectiveness: number }> = await this.atomSpaceService.getAdaptationStrategies?.(userId) ?? [];
+            if (strategies.length) {
+                adaptationScore = strategies.reduce((sum, s) => sum + (s.effectiveness || 0), 0) / strategies.length * 100;
+            }
+        } catch {
+            adaptationScore = 0;
+        }
         return {
             userId,
-            adaptationScore: 72 + Math.random() * 20,
-            preferenceAccuracy: 0.78 + (Math.random() * 0.15),
-            workflowOptimization: 15 + Math.random() * 25,
-            suggestionAcceptanceRate: 0.65 + (Math.random() * 0.25),
-            userSatisfaction: 3.5 + Math.random() * 1.5
+            adaptationScore,
+            preferenceAccuracy: user.feedbackCount ? user.helpfulCount / user.feedbackCount : 0,
+            workflowOptimization: 0,
+            suggestionAcceptanceRate: user.feedbackCount ? user.acceptedCount / user.feedbackCount : 0,
+            userSatisfaction: user.ratedCount ? user.ratingSum / user.ratedCount : 0,
+            feedbackCount: user.feedbackCount
         };
     }
 
     async getOptimizationRecommendations(): Promise<string[]> {
         const recommendations: string[] = [];
         const metrics = await this.getCognitivePerformanceMetrics();
+        const samples = metrics.samples!;
 
-        // Analyze metrics and generate recommendations
-        if (metrics.reasoningAccuracy < 0.8) {
-            recommendations.push('Reasoning accuracy is below target (80%). Consider retraining models with more diverse data.');
+        // A threshold is only applied to a figure that was measured.
+        if (samples.ratedInferences > 0 && metrics.reasoningAccuracy < 0.8) {
+            recommendations.push(`Users rated ${(metrics.reasoningAccuracy * 100).toFixed(0)}% of rated inferences helpful, below the 80% target. Review the rules behind the unhelpful ones.`);
         }
-
-        if (metrics.reasoningLatency > 200) {
+        if (samples.inferences > 0 && metrics.reasoningLatency > 200) {
             recommendations.push('Reasoning latency is high. Consider implementing caching for frequently accessed patterns.');
         }
-
-        if (metrics.learningConvergence < 0.7) {
+        if (samples.convergenceRuns > 0 && metrics.learningConvergence < 0.7) {
             recommendations.push('Learning algorithms are converging slowly. Review hyperparameters and training data quality.');
         }
-
-        if (metrics.predictionAccuracy < 0.75) {
+        if (samples.accuracyRuns > 0 && metrics.predictionAccuracy < 0.75) {
             recommendations.push('Prediction accuracy needs improvement. Evaluate feature engineering and model selection.');
         }
-
-        const knowledgeGrowthRate = await this.calculateKnowledgeGrowthRate();
-        if (knowledgeGrowthRate < 0.05) {
+        if (this.performanceHistory.length >= 2 && await this.calculateKnowledgeGrowthRate() < 0.05) {
             recommendations.push('Knowledge graph growth is stagnant. Increase active learning and knowledge acquisition.');
         }
-
-        if (recommendations.length === 0) {
-            recommendations.push('Cognitive system is performing optimally. Continue monitoring for any degradation.');
+        if (samples.inferences === 0 && samples.learningRuns === 0) {
+            recommendations.push('No reasoning or learning has been recorded yet, so there is nothing to assess.');
+        } else if (recommendations.length === 0) {
+            recommendations.push('Every measured figure is within its target. Continue monitoring for any degradation.');
         }
 
         return recommendations;
@@ -174,20 +178,9 @@ export class CognitiveAnalyticsServiceImpl implements CognitiveAnalyticsService 
         }));
     }
 
+    /** The convergence of each recorded training run of an algorithm within the time range. */
     async trackLearningConvergence(algorithmId: string, timeRange: { start: number; end: number }): Promise<Array<{ timestamp: number; convergence: number }>> {
-        // Track learning convergence over time for a specific algorithm
-        // In production, this would query stored metrics
-        
-        const dataPoints: Array<{ timestamp: number; convergence: number }> = [];
-        const interval = (timeRange.end - timeRange.start) / 20;
-
-        for (let i = 0; i < 20; i++) {
-            const timestamp = timeRange.start + (interval * i);
-            const convergence = 0.5 + (i / 40) + (Math.random() * 0.1); // Simulated increasing convergence
-            dataPoints.push({ timestamp, convergence: Math.min(1, convergence) });
-        }
-
-        return dataPoints;
+        return telemetry.learningHistory(algorithmId, timeRange.start, timeRange.end);
     }
 
     async getCognitiveSystemHealth(): Promise<{
@@ -201,11 +194,12 @@ export class CognitiveAnalyticsServiceImpl implements CognitiveAnalyticsService 
         let healthScore = 100;
 
         // Check reasoning accuracy
-        if (metrics.reasoningAccuracy < 0.7) {
+        const samples = metrics.samples!;
+        if (samples.ratedInferences > 0 && metrics.reasoningAccuracy < 0.7) {
             issues.push('Reasoning accuracy critically low');
             recommendations.push('Immediate model retraining required');
             healthScore -= 30;
-        } else if (metrics.reasoningAccuracy < 0.8) {
+        } else if (samples.ratedInferences > 0 && metrics.reasoningAccuracy < 0.8) {
             issues.push('Reasoning accuracy below optimal');
             recommendations.push('Schedule model retraining');
             healthScore -= 15;
@@ -223,14 +217,14 @@ export class CognitiveAnalyticsServiceImpl implements CognitiveAnalyticsService 
         }
 
         // Check learning convergence
-        if (metrics.learningConvergence < 0.6) {
+        if (samples.convergenceRuns > 0 && metrics.learningConvergence < 0.6) {
             issues.push('Learning algorithms not converging well');
             recommendations.push('Review training data quality and hyperparameters');
             healthScore -= 15;
         }
 
         // Check prediction accuracy
-        if (metrics.predictionAccuracy < 0.7) {
+        if (samples.accuracyRuns > 0 && metrics.predictionAccuracy < 0.7) {
             issues.push('Low prediction accuracy');
             recommendations.push('Enhance feature engineering and model selection');
             healthScore -= 15;
@@ -251,55 +245,70 @@ export class CognitiveAnalyticsServiceImpl implements CognitiveAnalyticsService 
 
     // Private helper methods
 
+    /** Engines weighted by how many ratings each has: unrated engines say nothing about accuracy. */
     private async calculateAverageReasoningAccuracy(): Promise<number> {
-        // Calculate average accuracy across all reasoning engines
-        const engines = await this.getAllReasoningEngineMetrics();
-        const totalAccuracy = engines.reduce((sum, engine) => sum + engine.accuracy, 0);
-        return totalAccuracy / engines.length;
+        const engines = telemetry.reasoningEngines().map(id => telemetry.reasoningStats(id));
+        const rated = engines.reduce((sum, e) => sum + e.ratedInferences, 0);
+        return rated ? engines.reduce((sum, e) => sum + e.accuracy * e.ratedInferences, 0) / rated : 0;
     }
 
     private async calculateAverageReasoningLatency(): Promise<number> {
-        // Calculate average latency across all reasoning engines
-        const engines = await this.getAllReasoningEngineMetrics();
-        const totalLatency = engines.reduce((sum, engine) => sum + engine.averageLatency, 0);
-        return totalLatency / engines.length;
+        const engines = telemetry.reasoningEngines().map(id => telemetry.reasoningStats(id));
+        const inferences = engines.reduce((sum, e) => sum + e.totalInferences, 0);
+        return inferences ? engines.reduce((sum, e) => sum + e.averageLatency * e.totalInferences, 0) / inferences : 0;
     }
 
     private async calculateAverageLearningConvergence(): Promise<number> {
-        // Calculate average convergence across all learning algorithms
-        const algorithms = await this.getAllLearningAlgorithmMetrics();
-        const totalConvergence = algorithms.reduce((sum, algo) => sum + algo.convergenceRate, 0);
-        return totalConvergence / algorithms.length;
+        const algorithms = telemetry.learningAlgorithms().map(id => telemetry.learningStats(id));
+        const runs = algorithms.reduce((sum, a) => sum + a.convergenceRuns, 0);
+        return runs ? algorithms.reduce((sum, a) => sum + a.convergenceRate * a.convergenceRuns, 0) / runs : 0;
     }
 
     private async calculateAveragePredictionAccuracy(): Promise<number> {
-        // Calculate average prediction accuracy across all algorithms
-        const algorithms = await this.getAllLearningAlgorithmMetrics();
-        const totalAccuracy = algorithms.reduce((sum, algo) => sum + algo.accuracy, 0);
-        return totalAccuracy / algorithms.length;
+        const algorithms = telemetry.learningAlgorithms().map(id => telemetry.learningStats(id));
+        const runs = algorithms.reduce((sum, a) => sum + a.accuracyRuns, 0);
+        return runs ? algorithms.reduce((sum, a) => sum + a.accuracy * a.accuracyRuns, 0) / runs : 0;
     }
 
+    /** How many figures each average above rests on. */
+    private sampleCounts(): NonNullable<CognitivePerformanceMetrics['samples']> {
+        const engines = telemetry.reasoningEngines().map(id => telemetry.reasoningStats(id));
+        const algorithms = telemetry.learningAlgorithms().map(id => telemetry.learningStats(id));
+        return {
+            inferences: engines.reduce((sum, e) => sum + e.totalInferences, 0),
+            ratedInferences: engines.reduce((sum, e) => sum + e.ratedInferences, 0),
+            learningRuns: algorithms.reduce((sum, a) => sum + a.runs, 0),
+            accuracyRuns: algorithms.reduce((sum, a) => sum + a.accuracyRuns, 0),
+            convergenceRuns: algorithms.reduce((sum, a) => sum + a.convergenceRuns, 0)
+        };
+    }
+
+    /** The number of atoms in the AtomSpace, asked of the AtomSpace. */
     private async getKnowledgeGraphSize(): Promise<number> {
-        // Get the current size of the knowledge graph from AtomSpace
-        // In production, this would query the actual AtomSpace
-        return 15000 + Math.floor(Math.random() * 5000);
-    }
-
-    private async getActivePatternCount(): Promise<number> {
-        // Get count of active patterns in the system
-        return 450 + Math.floor(Math.random() * 200);
-    }
-
-    private async calculateKnowledgeGrowthRate(): Promise<number> {
-        // Calculate the rate of knowledge graph growth
-        if (this.performanceHistory.length < 2) {
-            return 0.1; // Default growth rate
+        try {
+            const size = await this.atomSpaceService.getAtomSpaceSize();
+            telemetry.setGauge('atomSpaceSize', size);
+            return size;
+        } catch {
+            return telemetry.gauge('atomSpaceSize') ?? 0;
         }
+    }
 
+    /** Distinct patterns the pattern engine has recognised since the backend started. */
+    private async getActivePatternCount(): Promise<number> {
+        return telemetry.activePatterns;
+    }
+
+    /** Relative growth of the AtomSpace across the recorded history; 0 until there is a history. */
+    private async calculateKnowledgeGrowthRate(): Promise<number> {
+        if (this.performanceHistory.length < 2) {
+            return 0;
+        }
         const recent = this.performanceHistory[this.performanceHistory.length - 1];
         const older = this.performanceHistory[Math.max(0, this.performanceHistory.length - 10)];
-        
-        const growthRate = (recent.knowledgeGraphSize - older.knowledgeGraphSize) / older.knowledgeGraphSize;
-        return Math.max(0, growthRate);
+        if (older.knowledgeGraphSize <= 0) {
+            return recent.knowledgeGraphSize > 0 ? 1 : 0;
+        }
+        return Math.max(0, (recent.knowledgeGraphSize - older.knowledgeGraphSize) / older.knowledgeGraphSize);
     }
 }
