@@ -9,6 +9,7 @@
  */
 
 import { injectable } from '@theia/core/shared/inversify';
+import { systemSnapshot, telemetry } from './telemetry';
 
 export interface ResourceMetrics {
     memoryUsage: {
@@ -48,18 +49,56 @@ export interface ResourceThresholds {
     cpuCritical: number;
 }
 
+export type StoreKind = 'atomSpace' | 'cache' | 'learningModels';
+
+export interface ReclaimResult {
+    itemsRemoved: number;
+    bytesFreed: number;
+}
+
 /**
- * Resource management service for optimizing cognitive system performance
+ * Something that holds memory and can give some back. The resource manager
+ * frees memory only through these: with none registered it frees nothing.
+ */
+export interface ReclaimableStore {
+    /** The bytes the store holds now. */
+    estimateBytes(): number | Promise<number>;
+    /**
+     * Free at least `targetBytes` if the store can. A target of 0 asks only for
+     * what is already dead weight (expired entries and the like).
+     */
+    reclaim(targetBytes: number): ReclaimResult | Promise<ReclaimResult>;
+}
+
+let injectedCoreCount: number | undefined;
+
+/** Tell the manager how many cores the machine has, where the platform does not say (Node: os.cpus().length). */
+export function setAvailableCoreCount(count: number | undefined): void {
+    injectedCoreCount = count !== undefined && count >= 1 ? Math.floor(count) : undefined;
+}
+
+/**
+ * Resource management for the cognitive system.
+ *
+ * Every figure it reports is measured: latencies and throughput from the shared
+ * telemetry recorder, CPU and memory utilisation from the system probe, and the
+ * memory held by the AtomSpace, the cache and the learning models from the
+ * stores registered with it. What has no source is 0, never a guess. A caller
+ * that measures something itself can supply it through `updateMetrics`.
  */
 @injectable()
 export class ResourceManager {
-    private metrics: ResourceMetrics = this.initializeMetrics();
+    private readonly stores = new Map<StoreKind, ReclaimableStore>();
+    private readonly storeBytes = new Map<StoreKind, number>();
+    /** Figures a caller supplied through updateMetrics; they stand in for sources this manager lacks. */
+    private supplied: Partial<ResourceMetrics> = {};
     private optimizationStrategies: Map<string, OptimizationStrategy> = new Map();
     private thresholds: ResourceThresholds;
     private monitoringEnabled = true;
     private monitoringInterval?: NodeJS.Timeout;
     private lastCleanup = Date.now();
     private readonly cleanupInterval = 300000; // 5 minutes
+    private optimizing = false;
 
     constructor() {
         this.thresholds = {
@@ -75,39 +114,66 @@ export class ResourceManager {
         this.startMonitoring();
     }
 
+    /** Register the store whose memory is reported, and reclaimed, under `kind`. */
+    registerStore(kind: StoreKind, store: ReclaimableStore): void {
+        this.stores.set(kind, store);
+        this.storeBytes.delete(kind);
+    }
+
+    unregisterStore(kind: StoreKind): void {
+        this.stores.delete(kind);
+        this.storeBytes.delete(kind);
+    }
+
+    /** Read every registered store's size. */
+    async refresh(): Promise<ResourceMetrics> {
+        for (const [kind, store] of this.stores) {
+            try {
+                this.storeBytes.set(kind, this.bytes(await store.estimateBytes()));
+            } catch {
+                // A store that cannot be read keeps its last known size.
+            }
+        }
+        return this.getMetrics();
+    }
+
+    private bytes(value: unknown): number {
+        return typeof value === 'number' && isFinite(value) && value > 0 ? value : 0;
+    }
+
     /**
-     * Optimize AtomSpace memory usage
+     * Free memory held by the AtomSpace store: a fifth of what it holds, 50MB at
+     * most. With no AtomSpace store registered nothing is freed, and `reason` says so.
      */
     async optimizeAtomSpaceMemory(): Promise<{
         beforeSize: number;
         afterSize: number;
         atomsRemoved: number;
         memoryFreed: number;
+        reason?: string;
     }> {
-        const beforeSize = this.metrics.memoryUsage.atomSpace;
-        let atomsRemoved = 0;
-        let memoryFreed = 0;
-
-        // Implementation would connect to actual AtomSpace service
-        // For now, simulate optimization
-        const optimization = this.calculateMemoryOptimization();
-        
-        atomsRemoved = optimization.atomsToRemove;
-        memoryFreed = optimization.memoryToFree;
-        
-        this.metrics.memoryUsage.atomSpace -= memoryFreed;
-        this.metrics.memoryUsage.total -= memoryFreed;
-
+        const store = this.stores.get('atomSpace');
+        if (!store) {
+            const size = this.getMetrics().memoryUsage.atomSpace;
+            return { beforeSize: size, afterSize: size, atomsRemoved: 0, memoryFreed: 0, reason: 'No AtomSpace store is registered; nothing was removed' };
+        }
+        const beforeSize = this.bytes(await store.estimateBytes());
+        const target = Math.min(beforeSize * 0.2, 50 * 1024 * 1024);
+        const result = target > 0 ? await store.reclaim(target) : { itemsRemoved: 0, bytesFreed: 0 };
+        const afterSize = this.bytes(await store.estimateBytes());
+        this.storeBytes.set('atomSpace', afterSize);
         return {
             beforeSize,
-            afterSize: this.metrics.memoryUsage.atomSpace,
-            atomsRemoved,
-            memoryFreed
+            afterSize,
+            atomsRemoved: result?.itemsRemoved || 0,
+            // What the store measures before and after; its own count is used only if it cannot be measured.
+            memoryFreed: beforeSize > afterSize ? beforeSize - afterSize : this.bytes(result?.bytesFreed)
         };
     }
 
     /**
-     * Distribute processing load across available resources
+     * Assign tasks to cores: highest priority first, each to the core that will be
+     * free soonest. A task's estimated completion includes the tasks queued ahead of it on its core.
      */
     async distributeProcessing(tasks: Array<{
         id: string;
@@ -119,36 +185,33 @@ export class ResourceManager {
         assignedCore: number;
         estimatedCompletion: number;
     }>> {
-        // Sort tasks by priority and estimated time
-        const sortedTasks = tasks.sort((a, b) => {
+        const sortedTasks = tasks.slice().sort((a, b) => {
             if (a.priority !== b.priority) {
                 return b.priority - a.priority;
             }
             return a.estimatedTime - b.estimatedTime;
         });
 
+        const now = Date.now();
+        const busyUntil = this.getAvailableCores().map(() => now);
         const assignments = [];
-        const availableCores = this.getAvailableCores();
-        let nextCoreIndex = 0;
-
         for (const task of sortedTasks) {
-            const assignedCore = availableCores[nextCoreIndex % availableCores.length];
-            const estimatedCompletion = Date.now() + task.estimatedTime;
-
-            assignments.push({
-                taskId: task.id,
-                assignedCore,
-                estimatedCompletion
-            });
-
-            nextCoreIndex++;
+            let core = 0;
+            for (let i = 1; i < busyUntil.length; i++) {
+                if (busyUntil[i] < busyUntil[core]) {
+                    core = i;
+                }
+            }
+            busyUntil[core] += Math.max(0, task.estimatedTime);
+            assignments.push({ taskId: task.id, assignedCore: core, estimatedCompletion: busyUntil[core] });
         }
-
         return assignments;
     }
 
     /**
-     * Optimize network communication
+     * Choose the network strategies for the bandwidth in use. Bandwidth is not
+     * measured here: it is what a caller supplied through updateMetrics, else 0.
+     * No saving is estimated, since none is measured.
      */
     async optimizeNetworkCommunication(): Promise<{
         compressionEnabled: boolean;
@@ -156,41 +219,94 @@ export class ResourceManager {
         connectionPoolSize: number;
         estimatedBandwidthSaving: number;
     }> {
-        const currentBandwidth = this.metrics.utilization.networkBandwidth;
-        
-        // Enable compression for large data transfers
+        const currentBandwidth = this.getMetrics().utilization.networkBandwidth;
         const compressionEnabled = currentBandwidth > 1024 * 1024; // > 1MB/s
-        
-        // Enable batching for frequent small requests
-        const batchingEnabled = true;
-        
-        // Optimize connection pool size based on usage
+        const batching = this.optimizationStrategies.get('network_batching');
+        const batchingEnabled = batching ? batching.enabled : false;
         const connectionPoolSize = Math.min(Math.max(Math.ceil(currentBandwidth / (1024 * 1024)), 2), 10);
-        
-        // Estimate bandwidth savings
-        const estimatedBandwidthSaving = compressionEnabled ? currentBandwidth * 0.3 : 0;
-
         return {
             compressionEnabled,
             batchingEnabled,
             connectionPoolSize,
-            estimatedBandwidthSaving
+            estimatedBandwidthSaving: 0
         };
     }
 
     /**
-     * Get current resource metrics
+     * Current resource metrics, measured now. Store sizes that are read
+     * asynchronously are as of the last refresh.
      */
     getMetrics(): ResourceMetrics {
-        return { ...this.metrics };
+        for (const [kind, store] of this.stores) {
+            try {
+                const size = store.estimateBytes();
+                if (typeof size === 'number') {
+                    this.storeBytes.set(kind, this.bytes(size));
+                } else {
+                    Promise.resolve(size).then(value => this.storeBytes.set(kind, this.bytes(value)), () => undefined);
+                }
+            } catch {
+                // keep the last known size
+            }
+        }
+        const memory = { ...this.initializeMetrics().memoryUsage, ...(this.supplied.memoryUsage || {}) };
+        for (const kind of ['atomSpace', 'cache', 'learningModels'] as StoreKind[]) {
+            if (this.stores.has(kind)) {
+                memory[kind] = this.storeBytes.get(kind) ?? 0;
+            }
+        }
+        if (this.stores.size > 0 || !this.supplied.memoryUsage) {
+            memory.total = memory.atomSpace + memory.cache + memory.learningModels;
+        }
+
+        const operations = telemetry.recentOperations();
+        let inferences = 0, reasoningTime = 0;
+        for (const id of telemetry.reasoningEngines()) {
+            const stats = telemetry.reasoningStats(id);
+            inferences += stats.totalInferences;
+            reasoningTime += stats.averageLatency * stats.totalInferences;
+        }
+        let runs = 0, trainingTime = 0;
+        for (const id of telemetry.learningAlgorithms()) {
+            const stats = telemetry.learningStats(id);
+            runs += stats.runs;
+            trainingTime += stats.trainingTime;
+        }
+        const system = systemSnapshot();
+
+        return {
+            memoryUsage: memory,
+            performance: {
+                queryLatency: operations.averageLatency,
+                reasoningLatency: inferences ? reasoningTime / inferences : 0,
+                learningLatency: runs ? trainingTime / runs : 0,
+                throughput: operations.count / 60,
+                ...(this.supplied.performance || {})
+            },
+            utilization: {
+                cpuUsage: system.cpuPercent ?? 0,
+                memoryUtilization: system.memoryUsedMb !== undefined && system.memoryTotalMb
+                    ? system.memoryUsedMb / system.memoryTotalMb * 100 : 0,
+                // Neither is measured by anything this manager can read.
+                diskUsage: 0,
+                networkBandwidth: 0,
+                ...(this.supplied.utilization || {})
+            }
+        };
     }
 
     /**
-     * Update resource metrics
+     * Supply figures the caller measured itself. They stand in for what this
+     * manager has no source for, and override its own readings of the same group
+     * until `clearSuppliedMetrics`. Memory of a kind with a registered store is always read from the store.
      */
     updateMetrics(newMetrics: Partial<ResourceMetrics>): void {
-        this.metrics = { ...this.metrics, ...newMetrics };
+        this.supplied = { ...this.supplied, ...newMetrics };
         this.checkThresholds();
+    }
+
+    clearSuppliedMetrics(): void {
+        this.supplied = {};
     }
 
     /**
@@ -221,51 +337,51 @@ export class ResourceManager {
     }
 
     /**
-     * Perform automatic optimization based on current metrics and thresholds
+     * Act on the current metrics. Only what was actually done is listed, and the
+     * improvement is the difference between the metrics measured before and after.
      */
     async performAutoOptimization(): Promise<{
         actionsPerformed: string[];
         metricsImprovement: Partial<ResourceMetrics>;
     }> {
-        const actionsPerformed = [];
-        const beforeMetrics = { ...this.metrics };
+        const actionsPerformed: string[] = [];
+        if (this.optimizing) {
+            return { actionsPerformed, metricsImprovement: {} };
+        }
+        this.optimizing = true;
+        try {
+            const beforeMetrics = await this.refresh();
 
-        // Memory optimization
-        if (this.metrics.memoryUsage.total > this.thresholds.memoryWarning) {
-            const memoryOpt = await this.optimizeAtomSpaceMemory();
-            if (memoryOpt.memoryFreed > 0) {
-                actionsPerformed.push(`Freed ${Math.round(memoryOpt.memoryFreed / 1024 / 1024)}MB of memory`);
+            if (beforeMetrics.memoryUsage.total > this.thresholds.memoryWarning) {
+                const memoryOpt = await this.optimizeAtomSpaceMemory();
+                if (memoryOpt.memoryFreed > 0 || memoryOpt.atomsRemoved > 0) {
+                    actionsPerformed.push(`Removed ${memoryOpt.atomsRemoved} atoms, freeing ${Math.round(memoryOpt.memoryFreed / 1024)}KB`);
+                }
+                for (const kind of ['cache', 'learningModels'] as StoreKind[]) {
+                    const freed = await this.reclaimFrom(kind, 0.2);
+                    if (freed.itemsRemoved > 0) {
+                        actionsPerformed.push(`Reclaimed ${freed.itemsRemoved} entries from ${kind}, freeing ${Math.round(freed.bytesFreed / 1024)}KB`);
+                    }
+                }
             }
-        }
 
-        // Performance optimization
-        if (this.metrics.performance.queryLatency > this.thresholds.latencyWarning) {
-            await this.optimizeQueryPerformance();
-            actionsPerformed.push('Optimized query performance');
-        }
-
-        // Network optimization
-        if (this.metrics.utilization.networkBandwidth > 1024 * 1024) {
-            const networkOpt = await this.optimizeNetworkCommunication();
-            if (networkOpt.estimatedBandwidthSaving > 0) {
-                actionsPerformed.push(`Enabled network optimization, estimated ${Math.round(networkOpt.estimatedBandwidthSaving / 1024 / 1024)}MB/s savings`);
+            if (beforeMetrics.performance.queryLatency > this.thresholds.latencyWarning && await this.optimizeQueryPerformance()) {
+                actionsPerformed.push('Enabled query caching');
             }
+
+            if (Date.now() - this.lastCleanup > this.cleanupInterval) {
+                const cleaned = await this.performCleanup();
+                this.lastCleanup = Date.now();
+                if (cleaned.itemsRemoved > 0) {
+                    actionsPerformed.push(`Cleanup removed ${cleaned.itemsRemoved} expired entries`);
+                }
+            }
+
+            const afterMetrics = await this.refresh();
+            return { actionsPerformed, metricsImprovement: this.calculateMetricsImprovement(beforeMetrics, afterMetrics) };
+        } finally {
+            this.optimizing = false;
         }
-
-        // Cleanup old data
-        if (Date.now() - this.lastCleanup > this.cleanupInterval) {
-            await this.performCleanup();
-            actionsPerformed.push('Performed cleanup of old data');
-            this.lastCleanup = Date.now();
-        }
-
-        const afterMetrics = { ...this.metrics };
-        const metricsImprovement = this.calculateMetricsImprovement(beforeMetrics, afterMetrics);
-
-        return {
-            actionsPerformed,
-            metricsImprovement
-        };
     }
 
     /**
@@ -276,6 +392,8 @@ export class ResourceManager {
             this.monitoringInterval = setInterval(() => {
                 this.updateResourceMetrics();
             }, 5000); // Update every 5 seconds
+            // Monitoring must not keep a process alive on its own.
+            (this.monitoringInterval as any)?.unref?.();
         }
     }
 
@@ -295,6 +413,8 @@ export class ResourceManager {
     dispose(): void {
         this.stopMonitoring();
         this.optimizationStrategies.clear();
+        this.stores.clear();
+        this.storeBytes.clear();
     }
 
     private initializeMetrics(): ResourceMetrics {
@@ -354,70 +474,64 @@ export class ResourceManager {
         });
     }
 
-    private calculateMemoryOptimization(): { atomsToRemove: number; memoryToFree: number } {
-        // Simulate memory optimization calculation
-        const currentAtomSpaceSize = this.metrics.memoryUsage.atomSpace;
-        const targetReduction = Math.min(currentAtomSpaceSize * 0.2, 50 * 1024 * 1024); // 20% or 50MB max
-        
-        return {
-            atomsToRemove: Math.floor(targetReduction / 1024), // Assume 1KB per atom average
-            memoryToFree: targetReduction
-        };
-    }
-
+    /** The machine's cores: what the platform reports, else what was injected, else one. */
     private getAvailableCores(): number[] {
-        // Return simulated available cores
-        const numCores = 4; // Simulate 4 cores
+        const reported = typeof navigator !== 'undefined' ? (navigator as any).hardwareConcurrency : undefined;
+        const numCores = injectedCoreCount ?? (typeof reported === 'number' && reported >= 1 ? reported : 1);
         return Array.from({ length: numCores }, (_, i) => i);
     }
 
-    private async optimizeQueryPerformance(): Promise<void> {
-        // Enable query caching if not already enabled
+    /**
+     * Turn query caching on if it is off. That is all that can be done from here;
+     * latency is re-measured afterwards, not assumed to have improved. Returns whether anything changed.
+     */
+    private async optimizeQueryPerformance(): Promise<boolean> {
         const cachingStrategy = this.optimizationStrategies.get('query_caching');
         if (cachingStrategy && !cachingStrategy.enabled) {
             cachingStrategy.enabled = true;
+            return true;
         }
-
-        // Simulate performance improvement
-        this.metrics.performance.queryLatency *= 0.8;
+        return false;
     }
 
-    private async performCleanup(): Promise<void> {
-        // Simulate cleanup - would actually clean up old atoms, expired cache entries, etc.
-        const cleanupAmount = this.metrics.memoryUsage.total * 0.05; // Clean up 5%
-        this.metrics.memoryUsage.total -= cleanupAmount;
-        this.metrics.memoryUsage.atomSpace -= cleanupAmount * 0.6;
-        this.metrics.memoryUsage.cache -= cleanupAmount * 0.3;
-        this.metrics.memoryUsage.learningModels -= cleanupAmount * 0.1;
+    private async reclaimFrom(kind: StoreKind, share: number): Promise<ReclaimResult> {
+        const store = this.stores.get(kind);
+        if (!store) {
+            return { itemsRemoved: 0, bytesFreed: 0 };
+        }
+        try {
+            const before = this.bytes(await store.estimateBytes());
+            const result = await store.reclaim(before * share);
+            const after = this.bytes(await store.estimateBytes());
+            this.storeBytes.set(kind, after);
+            return { itemsRemoved: result?.itemsRemoved || 0, bytesFreed: before > after ? before - after : this.bytes(result?.bytesFreed) };
+        } catch {
+            return { itemsRemoved: 0, bytesFreed: 0 };
+        }
+    }
+
+    /** Ask every store to drop what is already dead (a reclaim target of 0). */
+    private async performCleanup(): Promise<ReclaimResult> {
+        const total = { itemsRemoved: 0, bytesFreed: 0 };
+        for (const kind of this.stores.keys()) {
+            const freed = await this.reclaimFrom(kind, 0);
+            total.itemsRemoved += freed.itemsRemoved;
+            total.bytesFreed += freed.bytesFreed;
+        }
+        return total;
     }
 
     private updateResourceMetrics(): void {
-        // Simulate resource metrics updates
-        // In real implementation, this would collect actual system metrics
-        
-        // Simulate some variation in metrics
-        const variation = () => Math.random() * 0.2 - 0.1; // ±10% variation
-        
-        this.metrics.utilization.cpuUsage = Math.max(0, Math.min(100, 
-            this.metrics.utilization.cpuUsage + variation() * 20));
-        
-        this.metrics.utilization.memoryUtilization = Math.max(0, Math.min(100,
-            this.metrics.utilization.memoryUtilization + variation() * 10));
-        
-        this.metrics.performance.queryLatency = Math.max(50,
-            this.metrics.performance.queryLatency + variation() * 100);
+        this.refresh().then(() => this.checkThresholds(), () => undefined);
     }
 
     private checkThresholds(): void {
-        // Check if any thresholds are exceeded and trigger alerts/optimizations
-        if (this.metrics.memoryUsage.total > this.thresholds.memoryCritical) {
-            // Trigger emergency memory cleanup
-            this.performAutoOptimization();
+        const metrics = this.getMetrics();
+        if (metrics.memoryUsage.total > this.thresholds.memoryCritical) {
+            this.performAutoOptimization().catch(() => undefined);
         }
-
-        if (this.metrics.performance.queryLatency > this.thresholds.latencyCritical) {
-            // Trigger performance optimization
-            this.optimizeQueryPerformance();
+        if (metrics.performance.queryLatency > this.thresholds.latencyCritical) {
+            this.optimizeQueryPerformance().catch(() => undefined);
         }
     }
 

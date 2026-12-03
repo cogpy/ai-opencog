@@ -159,7 +159,7 @@ describe('AdvancedLearningEngine', () => {
         const transfer = engine.create('transfer_learning', { sourceModel: source.id, transferStrategy: 'fine_tuning', epochs: 50 });
         const moved = engine.train(transfer.id, blobs(20, 9));
         expect(moved.metrics.accuracy).to.be.greaterThan(0.95);
-        expect(moved.metrics.transferredLayers).to.be.greaterThan(0);
+        expect(([] as string[]).concat(moved.metrics.transferredLayers as any)).to.include('dense1');
 
         const orphan = engine.create('transfer_learning', { sourceModel: 'nope' });
         expect(() => engine.train(orphan.id, blobs(10, 1))).to.throw(/needs a trained source model/);

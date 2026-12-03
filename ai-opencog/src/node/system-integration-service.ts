@@ -19,6 +19,12 @@ import {
     FeedbackData
 } from '../common';
 import { OpenCogService } from '../common/opencog-service';
+import { ReclaimableStore, setAvailableCoreCount } from '../common/resource-manager';
+import { telemetry } from '../common/telemetry';
+import * as os from 'os';
+
+/** Users count as active for this long after they were last seen. */
+const ACTIVE_USER_WINDOW_MS = 30 * 60 * 1000;
 
 export interface SystemIntegrationMetrics {
     cache: {
@@ -74,6 +80,8 @@ export class SystemIntegrationService {
     private resourceManager: ResourceManager;
     private feedbackIntegration: FeedbackIntegration;
     
+    /** Every user this service has acted for, and when it last did. */
+    private readonly usersSeen = new Map<string, number>();
     private optimizationTimer?: any;
     private readonly optimizationInterval = 300000; // 5 minutes
 
@@ -84,6 +92,11 @@ export class SystemIntegrationService {
         this.personalization = new CognitivePersonalization(opencog);
         this.resourceManager = new ResourceManager();
         this.feedbackIntegration = new FeedbackIntegration(opencog, this.personalization);
+
+        setAvailableCoreCount(os.cpus().length || 1);
+        // The memory the manager reports and reclaims is that of these two real stores.
+        this.resourceManager.registerStore('cache', this.cognitiveCache);
+        this.resourceManager.registerStore('atomSpace', this.atomSpaceStore());
         
         this.startPeriodicOptimization();
     }
@@ -94,49 +107,40 @@ export class SystemIntegrationService {
     async performSystemOptimization(): Promise<OptimizationResult> {
         const improvements = [];
         
-        // 1. Cache optimization
-        const cacheStats = this.cognitiveCache.getStats();
-        if (cacheStats.hitRate < 0.8) {
-            // Cache hit rate is low, optimize
-            const beforeSize = cacheStats.size;
-            // Simulate cache optimization
-            const afterSize = Math.floor(beforeSize * 0.9);
+        // 1. Cache: drop the entries that have expired. The impact is the share of the cache that went.
+        const cacheBefore = this.cognitiveCache.getStats().size;
+        const cacheReclaimed = this.cognitiveCache.reclaim(0);
+        if (cacheReclaimed.itemsRemoved > 0) {
             improvements.push({
                 component: 'Cache',
-                description: `Optimized cache, improved hit rate from ${(cacheStats.hitRate * 100).toFixed(1)}% to ~85%`,
-                impact: 0.15
+                description: `Removed ${cacheReclaimed.itemsRemoved} expired cache entries (${cacheReclaimed.bytesFreed} bytes)`,
+                impact: cacheBefore > 0 ? cacheReclaimed.itemsRemoved / cacheBefore : 0
             });
         }
 
-        // 2. Resource optimization
+        // 2. Resources: whatever the resource manager actually did. The impact is the
+        // share of the measured cognitive memory that was freed.
+        const memoryBefore = (await this.resourceManager.refresh()).memoryUsage.total;
         const resourceOptimization = await this.resourceManager.performAutoOptimization();
         if (resourceOptimization.actionsPerformed.length > 0) {
+            const freed = -(resourceOptimization.metricsImprovement.memoryUsage?.total ?? 0);
             improvements.push({
                 component: 'Resources',
-                description: `Performed ${resourceOptimization.actionsPerformed.length} optimization actions`,
-                impact: 0.2
+                description: resourceOptimization.actionsPerformed.join('; '),
+                impact: memoryBefore > 0 && freed > 0 ? freed / memoryBefore : 0
             });
         }
 
-        // 3. Personalization optimization
-        const activeUsers = await this.getActiveUsersCount();
-        if (activeUsers > 0) {
-            // Generate personalization improvements for active users
-            improvements.push({
-                component: 'Personalization',
-                description: `Updated personalization for ${activeUsers} active users`,
-                impact: 0.1
-            });
-        }
-
-        // 4. Feedback-driven improvements
+        // 3. Feedback: turn what the feedback shows into learning objectives and update their progress.
         const feedbackAnalysis = await this.feedbackIntegration.analyzeFeedback();
         const improvementInsights = feedbackAnalysis.insights.filter(i => i.type === 'improvement');
         if (improvementInsights.length > 0) {
+            const improvement = await this.feedbackIntegration.implementContinuousImprovement();
             improvements.push({
                 component: 'Feedback',
-                description: `Implemented ${improvementInsights.length} feedback-driven improvements`,
-                impact: improvementInsights.length * 0.05
+                description: `${improvementInsights.length} improvement${improvementInsights.length === 1 ? '' : 's'} identified from feedback; ${improvement.objectives.length} learning objective${improvement.objectives.length === 1 ? '' : 's'} tracked`,
+                // Identifying an improvement changes no measured figure by itself.
+                impact: 0
             });
         }
 
@@ -176,7 +180,8 @@ export class SystemIntegrationService {
             cache: {
                 hitRate: cacheStats.hitRate,
                 size: cacheStats.size,
-                performance: cacheStats.hitRate > 0.8 ? 0.9 : 0.6
+                // The cache's performance is its measured hit rate.
+                performance: cacheStats.hitRate
             },
             personalization: {
                 activeUsers: await this.getActiveUsersCount(),
@@ -186,7 +191,8 @@ export class SystemIntegrationService {
             resources: {
                 memoryOptimization: this.calculateMemoryOptimization(resourceMetrics),
                 processingEfficiency: this.calculateProcessingEfficiency(resourceMetrics),
-                networkOptimization: 0.8 // Placeholder
+                // Network traffic is not measured by anything in this service, so there is no score to give.
+                networkOptimization: 0
             },
             feedback: {
                 totalFeedback: await this.getTotalFeedbackCount(),
@@ -210,7 +216,8 @@ export class SystemIntegrationService {
         cacheOptimizations: Array<{ key: string; improvement: string }>;
     }> {
         const personalizations = [];
-        const cacheOptimizations = [];
+        const cacheOptimizations: Array<{ key: string; improvement: string }> = [];
+        this.usersSeen.set(userId, Date.now());
         
         // Apply user preferences if provided
         if (preferences) {
@@ -224,12 +231,13 @@ export class SystemIntegrationService {
         // Get personalized recommendations
         const recommendations = await this.personalization.getRecommendations(userId);
         
-        // Optimize cache for user's patterns
-        // In a real implementation, this would analyze user's access patterns
-        cacheOptimizations.push(
-            { key: 'user_context', improvement: 'Preloaded frequently accessed data' },
-            { key: 'reasoning_cache', improvement: 'Cached common reasoning patterns' }
-        );
+        // What the cache holds for this user, most read first. Nothing is preloaded.
+        for (const entry of this.cognitiveCache.getStats().entries
+            .filter(e => e.key.includes(userId))
+            .sort((x, y) => y.accessCount - x.accessCount)
+            .slice(0, 10)) {
+            cacheOptimizations.push({ key: entry.key, improvement: `Cached; read ${entry.accessCount} time${entry.accessCount === 1 ? '' : 's'}` });
+        }
 
         return {
             personalizations,
@@ -251,6 +259,7 @@ export class SystemIntegrationService {
         learningPoints: Array<{ insight: string; confidence: number }>;
         immediateActions: Array<{ action: string; description: string }>;
     }> {
+        this.usersSeen.set(userId, Date.now());
         // Collect feedback
         const feedbackId = await this.feedbackIntegration.collectExplicitFeedback({
             userId,
@@ -278,7 +287,6 @@ export class SystemIntegrationService {
                 description: 'Triggered performance optimization due to speed concerns'
             });
             
-            // Actually trigger performance optimization
             await this.resourceManager.performAutoOptimization();
         }
 
@@ -300,44 +308,53 @@ export class SystemIntegrationService {
     }>> {
         const optimizations = [];
 
-        // Reasoning algorithm optimization
-        const reasoningMetrics = this.resourceManager.getMetrics().performance.reasoningLatency;
-        if (reasoningMetrics > 1000) { // > 1 second
-            optimizations.push({
-                algorithm: 'PLN Reasoning',
-                currentPerformance: reasoningMetrics,
-                recommendedChanges: [
-                    'Enable result caching for common patterns',
-                    'Reduce reasoning depth for interactive queries',
-                    'Implement parallel processing for independent inference chains'
-                ],
-                expectedImprovement: 0.4
-            });
+        // Only what has been measured is reported. `expectedImprovement` is 0 throughout:
+        // the effect of a change is not known until it is made and measured.
+        for (const engineId of telemetry.reasoningEngines()) {
+            const stats = telemetry.reasoningStats(engineId);
+            if (stats.totalInferences === 0) {
+                continue;
+            }
+            const recommendedChanges: string[] = [];
+            if (stats.averageLatency > 1000) {
+                recommendedChanges.push('Enable result caching for common patterns', 'Reduce reasoning depth for interactive queries');
+            }
+            if (stats.successRate < 0.9) {
+                recommendedChanges.push(`Investigate the ${stats.failedInferences} failed inference${stats.failedInferences === 1 ? '' : 's'}`);
+            }
+            if (recommendedChanges.length > 0) {
+                optimizations.push({
+                    algorithm: `Reasoning: ${engineId}`,
+                    // Mean latency in milliseconds over the recorded inferences.
+                    currentPerformance: stats.averageLatency,
+                    recommendedChanges,
+                    expectedImprovement: 0
+                });
+            }
         }
 
-        // Pattern recognition optimization
-        optimizations.push({
-            algorithm: 'Pattern Recognition',
-            currentPerformance: 0.7,
-            recommendedChanges: [
-                'Implement incremental learning',
-                'Use feature selection to reduce dimensionality',
-                'Apply ensemble methods for better accuracy'
-            ],
-            expectedImprovement: 0.15
-        });
-
-        // Learning algorithm optimization
-        optimizations.push({
-            algorithm: 'Learning Adaptation',
-            currentPerformance: 0.8,
-            recommendedChanges: [
-                'Implement online learning for real-time adaptation',
-                'Use meta-learning for faster convergence',
-                'Apply transfer learning from related domains'
-            ],
-            expectedImprovement: 0.2
-        });
+        for (const algorithmId of telemetry.learningAlgorithms()) {
+            const stats = telemetry.learningStats(algorithmId);
+            if (stats.accuracyRuns === 0) {
+                continue;
+            }
+            const recommendedChanges: string[] = [];
+            if (stats.accuracy < 0.8) {
+                recommendedChanges.push('Train on more examples or for longer', 'Try an ensemble of models');
+            }
+            if (stats.overfittingRisk > 0.1) {
+                recommendedChanges.push('Add regularisation or hold out more validation data');
+            }
+            if (recommendedChanges.length > 0) {
+                optimizations.push({
+                    algorithm: `Learning: ${algorithmId}`,
+                    // Mean measured accuracy (0-1) over the runs that measured one.
+                    currentPerformance: stats.accuracy,
+                    recommendedChanges,
+                    expectedImprovement: 0
+                });
+            }
+        }
 
         return optimizations;
     }
@@ -375,19 +392,89 @@ export class SystemIntegrationService {
     }
 
     // Helper methods
+
+    /** Users this service acted for within the last half hour. */
     private async getActiveUsersCount(): Promise<number> {
-        // In real implementation, this would query active user sessions
-        return 5; // Placeholder
+        const since = Date.now() - ACTIVE_USER_WINDOW_MS;
+        let active = 0;
+        for (const lastSeen of this.usersSeen.values()) {
+            if (lastSeen >= since) {
+                active++;
+            }
+        }
+        return active;
     }
 
+    /** Adaptations recorded in the personalization profiles of the users seen. */
     private async getAdaptationsCount(): Promise<number> {
-        // In real implementation, this would count recent adaptations
-        return 12; // Placeholder
+        let count = 0;
+        for (const userId of this.usersSeen.keys()) {
+            count += this.personalization.getProfile(userId)?.adaptations.length ?? 0;
+        }
+        return count;
     }
 
+    /** Feedback entries held for the users seen: all feedback reaches this service's collector through it. */
     private async getTotalFeedbackCount(): Promise<number> {
-        // In real implementation, this would count all feedback entries
-        return 48; // Placeholder
+        let count = 0;
+        for (const userId of this.usersSeen.keys()) {
+            count += this.feedbackIntegration.getFeedbackHistory(userId).length;
+        }
+        return count;
+    }
+
+    /**
+     * The AtomSpace as a store the resource manager can measure and reclaim from.
+     * Size is the serialised size of the atoms. Reclaiming removes the atoms of
+     * lowest confidence that no other atom refers to, through the service's own removeAtom.
+     */
+    private atomSpaceStore(): ReclaimableStore {
+        const atoms = async (): Promise<any[]> => {
+            try {
+                const found = await this.opencog.queryAtoms({} as any);
+                return Array.isArray(found) ? found : [];
+            } catch {
+                return [];
+            }
+        };
+        const sizeOf = (atom: any): number => {
+            try {
+                return (JSON.stringify(atom)?.length ?? 0) * 2;
+            } catch {
+                return 0;
+            }
+        };
+        return {
+            estimateBytes: async () => (await atoms()).reduce((sum, atom) => sum + sizeOf(atom), 0),
+            reclaim: async (targetBytes: number) => {
+                const result = { itemsRemoved: 0, bytesFreed: 0 };
+                if (!(targetBytes > 0)) {
+                    return result;
+                }
+                const all = await atoms();
+                const referenced = new Set<string>();
+                for (const atom of all) {
+                    for (const target of atom.outgoing || []) {
+                        if (target?.id) {
+                            referenced.add(target.id);
+                        }
+                    }
+                }
+                const candidates = all
+                    .filter(atom => atom.id && !referenced.has(atom.id))
+                    .sort((x, y) => (x.truthValue?.confidence ?? 0) - (y.truthValue?.confidence ?? 0));
+                for (const atom of candidates) {
+                    if (result.bytesFreed >= targetBytes) {
+                        break;
+                    }
+                    if (await this.opencog.removeAtom(atom.id) === true) {
+                        result.itemsRemoved++;
+                        result.bytesFreed += sizeOf(atom);
+                    }
+                }
+                return result;
+            }
+        };
     }
 
     private calculateSystemHealth(resourceMetrics: ResourceMetrics, cacheHitRate: number): number {
@@ -395,7 +482,7 @@ export class SystemIntegrationService {
         const cpuHealth = Math.max(0, 1 - (resourceMetrics.utilization.cpuUsage / 10)); // 10% max (success metric)
         // A cache nothing has been read from yet has no hit rate to judge: an idle
         // system is not an unhealthy one, so it is left out of the average.
-        if (this.cognitiveCache.getStats().size === 0) {
+        if (this.cognitiveCache.getStats().lookups === 0) {
             return (memoryHealth + cpuHealth) / 2;
         }
         return (memoryHealth + cpuHealth + cacheHitRate) / 3;
@@ -404,9 +491,11 @@ export class SystemIntegrationService {
     private calculatePerformanceScore(resourceMetrics: ResourceMetrics, cacheStats: any): number {
         const latencyScore = Math.max(0, 1 - (resourceMetrics.performance.queryLatency / 5000)); // 5s max
         const throughputScore = Math.min(1, resourceMetrics.performance.throughput / 100); // 100 ops/s target
-        const cacheScore = cacheStats.hitRate;
-        
-        return (latencyScore + throughputScore + cacheScore) / 3;
+        // A cache nothing has looked in has no hit rate to score.
+        if (!cacheStats.lookups) {
+            return (latencyScore + throughputScore) / 2;
+        }
+        return (latencyScore + throughputScore + cacheStats.hitRate) / 3;
     }
 
     private calculateMemoryOptimization(resourceMetrics: ResourceMetrics): number {
@@ -431,11 +520,11 @@ export class SystemIntegrationService {
         const recommendations = [];
 
         // Cache optimization recommendations
-        if (metrics.cache.hitRate < 0.8) {
+        if (this.cognitiveCache.getStats().lookups > 0 && metrics.cache.hitRate < 0.8) {
             recommendations.push({
                 priority: 'high' as const,
                 action: 'Optimize cache strategy and increase cache size',
-                expectedBenefit: 'Improve response times by 20-30%'
+                expectedBenefit: 'Fewer repeated computations; measure the hit rate again afterwards'
             });
         }
 
@@ -444,7 +533,7 @@ export class SystemIntegrationService {
             recommendations.push({
                 priority: 'high' as const,
                 action: 'Implement aggressive memory cleanup and compression',
-                expectedBenefit: 'Free up 15-25% of memory usage'
+                expectedBenefit: 'Lower memory use; measure again afterwards'
             });
         }
 
@@ -453,7 +542,7 @@ export class SystemIntegrationService {
             recommendations.push({
                 priority: 'medium' as const,
                 action: 'Enhance user experience based on feedback analysis',
-                expectedBenefit: 'Increase user satisfaction by 10-15%'
+                expectedBenefit: 'Higher ratings; compare the average rating before and after'
             });
         }
 
@@ -462,7 +551,7 @@ export class SystemIntegrationService {
             recommendations.push({
                 priority: 'medium' as const,
                 action: 'Optimize algorithm performance and resource utilization',
-                expectedBenefit: 'Improve overall system performance by 15-20%'
+                expectedBenefit: 'Lower latency and higher throughput; measure again afterwards'
             });
         }
 

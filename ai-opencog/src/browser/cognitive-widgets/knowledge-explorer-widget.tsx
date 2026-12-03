@@ -20,6 +20,7 @@ import { nls } from '@theia/core/lib/common/nls';
 import { Disposable, DisposableCollection } from '@theia/core/lib/common/disposable';
 import { KnowledgeManagementService } from '../../common/knowledge-management-service';
 import { OpenCogService } from '../../common/opencog-service';
+import { Atom } from '../../common/opencog-types';
 import * as React from '@theia/core/shared/react';
 
 export interface KnowledgeNode {
@@ -86,92 +87,121 @@ export class KnowledgeExplorerWidget extends BaseWidget {
         this.node.focus();
     }
 
+    protected static readonly MAX_NODES = 300;
+
+    protected nodeTypeOf(atomType: string): KnowledgeNode['type'] {
+        const type = atomType.toLowerCase();
+        if (type.includes('link') || type.includes('relation')) { return 'relationship'; }
+        if (type.includes('pattern')) { return 'pattern'; }
+        if (type.includes('file')) { return 'file'; }
+        if (type.includes('function') || type.includes('method') || type.includes('predicate')) { return 'function'; }
+        if (type.includes('class')) { return 'class'; }
+        return 'concept';
+    }
+
+    protected toNode(atom: Atom, fallbackId: string): KnowledgeNode {
+        return {
+            id: atom.id ?? fallbackId,
+            name: atom.name ?? atom.type,
+            type: this.nodeTypeOf(atom.type),
+            // Unset truth values are shown as 0: nothing is known about them.
+            strength: atom.truthValue?.strength ?? 0,
+            confidence: atom.truthValue?.confidence ?? 0,
+            connections: [],
+            properties: { atomType: atom.type, ...(atom.metadata || {}) },
+            description: typeof atom.metadata?.description === 'string' ? atom.metadata.description : undefined
+        };
+    }
+
+    /**
+     * The graph is what the AtomSpace and the knowledge graphs hold: every atom is
+     * a node, a link atom connects the atoms it points at, and each stored
+     * knowledge-graph relationship is an edge. An empty AtomSpace gives an empty graph.
+     */
     protected async loadKnowledgeGraph(): Promise<void> {
         try {
-            // Simulate loading knowledge graph from OpenCog AtomSpace
-            this.knowledgeGraph = {
-                nodes: [
-                    {
-                        id: 'node-1',
-                        name: 'React Component',
-                        type: 'concept',
-                        strength: 0.9,
-                        confidence: 0.85,
-                        connections: ['node-2', 'node-3'],
-                        properties: { language: 'typescript', framework: 'react' },
-                        description: 'Reusable UI component in React framework'
-                    },
-                    {
-                        id: 'node-2',
-                        name: 'State Management',
-                        type: 'pattern',
-                        strength: 0.8,
-                        confidence: 0.92,
-                        connections: ['node-1', 'node-4'],
-                        properties: { complexity: 'medium', usage: 'frequent' },
-                        description: 'Pattern for managing component state'
-                    },
-                    {
-                        id: 'node-3',
-                        name: 'BaseWidget',
-                        type: 'class',
-                        strength: 0.95,
-                        confidence: 0.98,
-                        connections: ['node-1'],
-                        properties: { package: '@theia/core', inheritance: 'Widget' },
-                        description: 'Base class for Theia widgets'
-                    },
-                    {
-                        id: 'node-4',
-                        name: 'Event Handling',
-                        type: 'concept',
-                        strength: 0.7,
-                        confidence: 0.78,
-                        connections: ['node-2', 'node-5'],
-                        properties: { complexity: 'low', frequency: 'high' },
-                        description: 'Pattern for handling user interactions'
-                    },
-                    {
-                        id: 'node-5',
-                        name: 'Disposable Pattern',
-                        type: 'pattern',
-                        strength: 0.85,
-                        confidence: 0.88,
-                        connections: ['node-4'],
-                        properties: { purpose: 'resource-management' },
-                        description: 'Pattern for proper resource cleanup'
-                    }
-                ],
-                relationships: [
-                    { from: 'node-1', to: 'node-2', type: 'uses', strength: 0.8 },
-                    { from: 'node-1', to: 'node-3', type: 'extends', strength: 0.9 },
-                    { from: 'node-2', to: 'node-4', type: 'implements', strength: 0.7 },
-                    { from: 'node-4', to: 'node-5', type: 'requires', strength: 0.6 }
-                ]
+            const nodes = new Map<string, KnowledgeNode>();
+            const relationships: KnowledgeGraph['relationships'] = [];
+            const keyOf = (atom: Atom) => atom.id ?? `${atom.type}:${atom.name ?? ''}`;
+            const add = (atom: Atom): KnowledgeNode => {
+                const key = keyOf(atom);
+                let node = nodes.get(key);
+                if (!node) {
+                    nodes.set(key, node = this.toNode(atom, key));
+                }
+                return node;
             };
+            const connect = (from: string, to: string, type: string, strength: number) => {
+                const a = nodes.get(from), b = nodes.get(to);
+                if (!a || !b || from === to) {
+                    return;
+                }
+                if (!a.connections.includes(to)) { a.connections.push(to); }
+                if (!b.connections.includes(from)) { b.connections.push(from); }
+                relationships.push({ from, to, type, strength });
+            };
+
+            const atoms = await this.openCogService.queryAtoms({});
+            this.totalAtoms = atoms.length;
+            for (const atom of atoms.slice(0, KnowledgeExplorerWidget.MAX_NODES)) {
+                const node = add(atom);
+                for (const target of atom.outgoing || []) {
+                    connect(node.id, add(target).id, atom.type, atom.truthValue?.strength ?? 0);
+                }
+            }
+            try {
+                for (const graph of await this.knowledgeService.getKnowledgeGraphs()) {
+                    for (const atom of graph.atoms) {
+                        if (nodes.size < KnowledgeExplorerWidget.MAX_NODES || nodes.has(keyOf(atom))) {
+                            add(atom).properties.graph = graph.name;
+                        }
+                    }
+                    for (const relationship of graph.relationships) {
+                        connect(relationship.source, relationship.target, relationship.type, relationship.strength);
+                    }
+                }
+            } catch (error) {
+                console.warn('Knowledge graphs could not be read; showing the AtomSpace only:', error);
+            }
+
+            this.knowledgeGraph = { nodes: Array.from(nodes.values()), relationships };
+            if (this.selectedNode) {
+                this.selectedNode = nodes.get(this.selectedNode.id);
+            }
             this.update();
         } catch (error) {
             console.error('Failed to load knowledge graph:', error);
+            this.knowledgeGraph = { nodes: [], relationships: [] };
+            this.loadError = String(error);
+            this.update();
         }
     }
 
+    protected totalAtoms = 0;
+    protected loadError: string | undefined;
+
+    /**
+     * Search the AtomSpace as it is now (not only the nodes on screen): atoms
+     * whose name, type or metadata contain every word of the query. Relevance is
+     * the share of results whose name itself matches.
+     */
     protected async searchKnowledge(query: string): Promise<void> {
         if (!query.trim()) return;
 
         try {
-            // Simulate knowledge search
-            const results = this.knowledgeGraph?.nodes.filter(node => 
-                node.name.toLowerCase().includes(query.toLowerCase()) ||
-                node.description?.toLowerCase().includes(query.toLowerCase()) ||
-                Object.values(node.properties).some(prop => 
-                    String(prop).toLowerCase().includes(query.toLowerCase())
-                )
-            ) || [];
+            const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+            const atoms = await this.openCogService.queryAtoms({});
+            const text = (atom: Atom) => `${atom.name ?? ''} ${atom.type} ${JSON.stringify(atom.metadata ?? {})}`.toLowerCase();
+            const matches = atoms.filter(atom => words.every(word => text(atom).includes(word)));
+            const known = new Map((this.knowledgeGraph?.nodes || []).map(node => [node.id, node]));
+            const results = matches.slice(0, 100).map((atom, i) =>
+                known.get(atom.id ?? `${atom.type}:${atom.name ?? ''}`) ?? this.toNode(atom, `${atom.type}:${atom.name ?? i}`));
+            const nameHits = matches.filter(atom => words.every(word => (atom.name ?? '').toLowerCase().includes(word))).length;
 
             const queryResult: QueryResult = {
                 query,
                 results,
-                relevanceScore: results.length > 0 ? 0.85 : 0,
+                relevanceScore: matches.length > 0 ? nameHits / matches.length : 0,
                 timestamp: new Date().toLocaleTimeString()
             };
 
@@ -180,6 +210,29 @@ export class KnowledgeExplorerWidget extends BaseWidget {
         } catch (error) {
             console.error('Failed to search knowledge:', error);
         }
+    }
+
+    /**
+     * Where a node is drawn: on rings around the centre, the best-connected nodes
+     * innermost. The same graph always gives the same picture.
+     */
+    protected nodePositions(): Map<string, { left: number; top: number }> {
+        const positions = new Map<string, { left: number; top: number }>();
+        const nodes = (this.knowledgeGraph?.nodes || []).slice()
+            .sort((a, b) => b.connections.length - a.connections.length || a.id.localeCompare(b.id));
+        let placed = 0, ring = 0;
+        while (placed < nodes.length) {
+            const capacity = ring === 0 ? 1 : ring * 8;
+            const count = Math.min(capacity, nodes.length - placed);
+            const radius = ring === 0 ? 0 : Math.min(40, ring * 40 / Math.max(1, Math.ceil((Math.sqrt(nodes.length) + 1) / 2)));
+            for (let i = 0; i < count; i++) {
+                const angle = 2 * Math.PI * i / count + ring * 0.5;
+                positions.set(nodes[placed + i].id, { left: 50 + radius * Math.cos(angle), top: 50 + radius * Math.sin(angle) });
+            }
+            placed += count;
+            ring++;
+        }
+        return positions;
     }
 
     protected selectNode(node: KnowledgeNode): void {
@@ -279,6 +332,16 @@ export class KnowledgeExplorerWidget extends BaseWidget {
             );
         }
 
+        if (this.knowledgeGraph.nodes.length === 0) {
+            return (
+                <div className='loading-message'>
+                    <i className={codicon(this.loadError ? 'error' : 'info')} />
+                    <span>{this.loadError ? `The knowledge graph could not be loaded: ${this.loadError}` : 'The AtomSpace holds no atoms yet.'}</span>
+                </div>
+            );
+        }
+        const positions = this.nodePositions();
+
         return (
             <div className='graph-view'>
                 <div className='graph-canvas'>
@@ -289,8 +352,8 @@ export class KnowledgeExplorerWidget extends BaseWidget {
                                 className={`graph-node ${this.getStrengthColor(node.strength)} ${this.selectedNode?.id === node.id ? 'selected' : ''}`}
                                 onClick={() => this.selectNode(node)}
                                 style={{
-                                    left: `${Math.random() * 60 + 20}%`,
-                                    top: `${Math.random() * 60 + 20}%`
+                                    left: `${positions.get(node.id)?.left ?? 50}%`,
+                                    top: `${positions.get(node.id)?.top ?? 50}%`
                                 }}
                             >
                                 <i className={codicon(this.getNodeIcon(node.type))} />

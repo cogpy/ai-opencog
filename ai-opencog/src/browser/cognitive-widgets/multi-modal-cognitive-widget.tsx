@@ -97,16 +97,40 @@ const MultiModalCognitiveComponent: React.FC<MultiModalCognitiveComponentProps> 
         }
     }, [openCogService]);
 
-    const handleAddModalData = useCallback(async () => {
-        const modalData: MultiModalData = {
-            id: `modal_${Date.now()}`,
-            type: selectedModality,
-            content: createModalContent(selectedModality, tensorShape),
-            timestamp: Date.now()
-        };
+    // What the user supplied: text typed in (or numbers, for a tensor) and a file chosen (for image and audio).
+    const [inputText, setInputText] = useState('');
+    const [inputFile, setInputFile] = useState<SuppliedFile | undefined>(undefined);
+    const [inputError, setInputError] = useState<string | undefined>(undefined);
 
-        setProcessingData(prev => [...prev, modalData]);
-    }, [selectedModality, tensorShape]);
+    const handleFileChosen = useCallback(async (file: File | undefined) => {
+        setInputError(undefined);
+        if (!file) {
+            setInputFile(undefined);
+            return;
+        }
+        try {
+            setInputFile(await readSuppliedFile(file));
+        } catch (error) {
+            setInputFile(undefined);
+            setInputError(`The file could not be read: ${String(error)}`);
+        }
+    }, []);
+
+    const handleAddModalData = useCallback(async () => {
+        try {
+            const modalData: MultiModalData = {
+                id: `modal_${Date.now()}`,
+                type: selectedModality,
+                content: createModalContent(selectedModality, tensorShape, { text: inputText, file: inputFile }),
+                timestamp: Date.now()
+            };
+            setInputError(undefined);
+            setProcessingData(prev => [...prev, modalData]);
+        } catch (error) {
+            // Nothing is added without the input it would be made of.
+            setInputError(error instanceof Error ? error.message : String(error));
+        }
+    }, [selectedModality, tensorShape, inputText, inputFile]);
 
     const handleProcessBatch = useCallback(async () => {
         if (processingData.length === 0) return;
@@ -257,6 +281,32 @@ const MultiModalCognitiveComponent: React.FC<MultiModalCognitiveComponentProps> 
                     </button>
                 </div>
 
+                <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start', marginBottom: '12px', flexWrap: 'wrap' }}>
+                    {(selectedModality === 'text' || selectedModality === 'tensor' || selectedModality === 'mixed') && (
+                        <textarea
+                            className="modal-input-text"
+                            value={inputText}
+                            onChange={(e) => setInputText(e.target.value)}
+                            placeholder={selectedModality === 'tensor'
+                                ? `${tensorShape.reduce((p, d) => p * d, 1)} numbers, separated by commas or spaces`
+                                : 'Text to process'}
+                            rows={3}
+                            style={{ flex: '1 1 260px', padding: '6px 8px', borderRadius: '4px', border: '1px solid #CCC' }}
+                        />
+                    )}
+                    {(selectedModality === 'image' || selectedModality === 'audio' || selectedModality === 'mixed') && (
+                        <input
+                            className="modal-input-file"
+                            type="file"
+                            accept={selectedModality === 'image' ? 'image/*' : selectedModality === 'audio' ? 'audio/*' : 'image/*,audio/*'}
+                            onChange={(e) => handleFileChosen(e.target.files?.[0])}
+                        />
+                    )}
+                </div>
+                {inputError && (
+                    <p className="modal-input-error" style={{ color: '#DC3545', fontSize: '12px', margin: '0 0 12px 0' }}>{inputError}</p>
+                )}
+
                 <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
                     <label>Attention Type:</label>
                     <select 
@@ -401,65 +451,141 @@ const MultiModalCognitiveComponent: React.FC<MultiModalCognitiveComponentProps> 
 };
 
 // Helper functions
-function createModalContent(modality: ModalityType, tensorShape: [number, number, number, number]): any {
+
+/** A file the user chose, read into the page. */
+export interface SuppliedFile {
+    name: string;
+    mime: string;
+    dataUrl: string;
+    width?: number;
+    height?: number;
+    duration?: number;
+}
+
+const IMAGE_FORMATS = ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'] as const;
+const AUDIO_FORMATS = ['wav', 'mp3', 'ogg', 'flac', 'aac'] as const;
+
+function formatOf<T extends string>(file: SuppliedFile, formats: readonly T[], aliases: Record<string, T> = {}): T | undefined {
+    const candidates = [file.name.split('.').pop() || '', file.mime.split('/').pop() || ''].map(c => c.toLowerCase().replace('+xml', ''));
+    for (const candidate of candidates) {
+        const format = aliases[candidate] ?? (formats as readonly string[]).find(f => f === candidate);
+        if (format) {
+            return format as T;
+        }
+    }
+    return undefined;
+}
+
+/** Read a chosen file as a data URL, with an image's dimensions or an audio file's duration where the browser can tell. */
+export async function readSuppliedFile(file: File): Promise<SuppliedFile> {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+    });
+    const supplied: SuppliedFile = { name: file.name, mime: file.type, dataUrl };
+    const measured = (probe: (done: () => void) => void) => new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 2000);
+        probe(() => { clearTimeout(timer); resolve(); });
+    });
+    if (file.type.startsWith('image/') && typeof Image !== 'undefined') {
+        await measured(done => {
+            const image = new Image();
+            image.onload = () => { supplied.width = image.naturalWidth; supplied.height = image.naturalHeight; done(); };
+            image.onerror = done;
+            image.src = dataUrl;
+        });
+    } else if (file.type.startsWith('audio/') && typeof Audio !== 'undefined') {
+        await measured(done => {
+            const audio = new Audio();
+            audio.onloadedmetadata = () => { if (isFinite(audio.duration)) { supplied.duration = audio.duration; } done(); };
+            audio.onerror = done;
+            audio.src = dataUrl;
+        });
+    }
+    return supplied;
+}
+
+/**
+ * The content of one item, made only from what the user supplied. Throws, naming
+ * what is missing, when the modality's input has not been given: no sample or
+ * random data stands in for it.
+ */
+export function createModalContent(
+    modality: ModalityType,
+    tensorShape: [number, number, number, number],
+    input: { text?: string; file?: SuppliedFile } = {}
+): any {
+    const text = (input.text || '').trim();
+    const file = input.file;
     switch (modality) {
         case 'text':
-            return {
-                text: `Sample text data for cognitive processing. Timestamp: ${Date.now()}`,
-                language: 'en',
-                format: 'plain' as const
-            } as TextData;
-        
-        case 'image':
-            return {
-                data: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
-                format: 'png' as const,
-                width: 1,
-                height: 1,
-                channels: 3,
-                description: 'Sample image data'
-            } as ImageData;
-        
-        case 'audio':
-            return {
-                data: 'data:audio/wav;base64,UklGRnoGAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQoGAACBhYqFbF1fdJivrJBhNjVgodDbq2EcBj+a2/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LMeSwFJHfH8N2QQAoUXrTp66hVFApGn+DyvmgYOsbs2vPX',
-                format: 'wav' as const,
-                duration: 1.0,
-                sampleRate: 44100,
-                channels: 1,
-                transcript: 'Sample audio data'
-            } as AudioData;
-        
-        case 'tensor':
+            if (!text) {
+                throw new Error('Type the text to process first.');
+            }
+            return { text, format: 'plain' as const } as TextData;
+
+        case 'image': {
+            if (!file) {
+                throw new Error('Choose an image file first.');
+            }
+            const format = formatOf(file, IMAGE_FORMATS);
+            if (!format) {
+                throw new Error(`'${file.name}' is not an image format this can process (${IMAGE_FORMATS.join(', ')}).`);
+            }
+            return { data: file.dataUrl, format, width: file.width, height: file.height, description: file.name } as ImageData;
+        }
+
+        case 'audio': {
+            if (!file) {
+                throw new Error('Choose an audio file first.');
+            }
+            const format = formatOf(file, AUDIO_FORMATS, { mpeg: 'mp3', 'x-wav': 'wav', wave: 'wav' });
+            if (!format) {
+                throw new Error(`'${file.name}' is not an audio format this can process (${AUDIO_FORMATS.join(', ')}).`);
+            }
+            return { data: file.dataUrl, format, duration: file.duration } as AudioData;
+        }
+
+        case 'tensor': {
             const totalSize = tensorShape.reduce((product, dim) => product * dim, 1);
+            const tokens = text.split(/[\s,;]+/).filter(Boolean);
+            const values = tokens.map(Number);
+            if (tokens.length === 0) {
+                throw new Error(`Enter the tensor's ${totalSize} values first.`);
+            }
+            if (values.some(value => !isFinite(value))) {
+                throw new Error('A tensor is made of numbers; some of the values entered are not.');
+            }
+            if (values.length !== totalSize) {
+                throw new Error(`Shape ${tensorShape.join('x')} needs ${totalSize} values; ${values.length} were entered.`);
+            }
             return {
-                data: new Float32Array(totalSize).map(() => Math.random()),
+                data: values,
                 shape: tensorShape,
                 dtype: 'float32' as const,
-                description: `Sample tensor data with shape ${tensorShape.join('x')}`
+                description: `Tensor entered by the user, shape ${tensorShape.join('x')}`
             } as TensorData;
-        
-        case 'mixed':
-            return {
-                components: [
-                    { 
-                        id: `text_${Date.now()}`, 
-                        type: 'text' as const, 
-                        content: createModalContent('text', tensorShape),
-                        timestamp: Date.now()
-                    },
-                    { 
-                        id: `image_${Date.now()}`, 
-                        type: 'image' as const, 
-                        content: createModalContent('image', tensorShape),
-                        timestamp: Date.now()
-                    }
-                ],
-                fusionStrategy: 'attention' as const
-            };
-        
+        }
+
+        case 'mixed': {
+            const components: Array<{ id: string; type: ModalityType; content: any; timestamp: number }> = [];
+            if (text) {
+                components.push({ id: `text_${Date.now()}`, type: 'text', content: createModalContent('text', tensorShape, { text }), timestamp: Date.now() });
+            }
+            if (file) {
+                const type: ModalityType = file.mime.startsWith('audio/') ? 'audio' : 'image';
+                components.push({ id: `${type}_${Date.now()}`, type, content: createModalContent(type, tensorShape, { file }), timestamp: Date.now() });
+            }
+            if (components.length === 0) {
+                throw new Error('Type some text or choose a file first.');
+            }
+            return { components, fusionStrategy: 'attention' as const };
+        }
+
         default:
-            return {};
+            throw new Error(`Unsupported modality '${modality}'.`);
     }
 }
 

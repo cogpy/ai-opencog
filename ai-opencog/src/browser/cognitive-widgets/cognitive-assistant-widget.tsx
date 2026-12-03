@@ -21,6 +21,8 @@ import { Disposable, DisposableCollection } from '@theia/core/lib/common/disposa
 import { EditorManager } from '@theia/editor/lib/browser';
 import { IntelligentAssistanceAgent } from '../intelligent-assistance-agent';
 import { OpenCogService } from '../../common/opencog-service';
+import { Atom } from '../../common/opencog-types';
+import { analyzeSource } from '../../common/code-metrics';
 import * as React from '@theia/core/shared/react';
 
 export interface ChatMessage {
@@ -94,15 +96,10 @@ export class CognitiveAssistantWidget extends BaseWidget {
             type: 'assistant',
             content: 'Hello! I\'m your cognitive assistant, powered by OpenCog reasoning. I can help you with code analysis, development insights, and intelligent recommendations based on cognitive understanding of your project.',
             timestamp: new Date().toLocaleTimeString(),
-            reasoning: {
-                confidence: 1.0,
-                sources: ['system-initialization'],
-                cognitiveProcess: 'greeting-protocol'
-            },
             suggestions: [
-                { text: 'Analyze current file', action: 'analyze-file', confidence: 0.9 },
-                { text: 'Show code patterns', action: 'show-patterns', confidence: 0.85 },
-                { text: 'Get recommendations', action: 'get-recommendations', confidence: 0.8 }
+                { text: 'Analyze current file', action: 'analyze-file', confidence: 1 },
+                { text: 'Show code patterns', action: 'show-patterns', confidence: 1 },
+                { text: 'Get recommendations', action: 'get-recommendations', confidence: 1 }
             ]
         };
         this.messages = [welcomeMessage];
@@ -125,9 +122,6 @@ export class CognitiveAssistantWidget extends BaseWidget {
         this.update();
 
         try {
-            // Simulate cognitive processing delay
-            await new Promise(resolve => setTimeout(resolve, 1000 + Math.random() * 2000));
-
             const assistantResponse = await this.generateAssistantResponse(inputText);
             this.messages = [...this.messages, assistantResponse];
         } catch (error) {
@@ -145,90 +139,150 @@ export class CognitiveAssistantWidget extends BaseWidget {
         }
     }
 
+    /** The text and URI of the editor in front, if there is one. */
+    protected activeDocument(): { uri: string; text: string } | undefined {
+        const editor = this.editorManager.currentEditor?.editor;
+        if (!editor) {
+            return undefined;
+        }
+        try {
+            return { uri: editor.uri.toString(), text: editor.document.getText() };
+        } catch {
+            return undefined;
+        }
+    }
+
+    /**
+     * Answer from what the services return for this input: the measured metrics of
+     * the open file, the patterns recognised in it, the atoms matching the words of
+     * the question, and the reasoner's conclusion. Nothing is said that did not come
+     * back from one of those calls.
+     */
     protected async generateAssistantResponse(userInput: string): Promise<ChatMessage> {
-        // Simulate cognitive analysis and response generation
-        const responses = this.getCognitiveResponses(userInput);
-        const selectedResponse = responses[Math.floor(Math.random() * responses.length)];
+        const lower = userInput.toLowerCase();
+        const document = this.activeDocument();
+        const parts: string[] = [];
+        const sources: string[] = [];
+        const confidences: number[] = [];
+        const suggestions: NonNullable<ChatMessage['suggestions']> = [];
+        const processes: string[] = [];
+        const failures: string[] = [];
+
+        const wantsFile = /analy[sz]|file|code|quality|complex|recommend|review|refactor|security|performance/.test(lower);
+        const wantsPatterns = /pattern/.test(lower);
+
+        if (wantsFile || wantsPatterns) {
+            if (!document) {
+                parts.push('No editor is open, so there is no file to analyse.');
+            } else if (wantsFile) {
+                const metrics = analyzeSource(document.text);
+                const name = document.uri.split('/').pop();
+                sources.push('code-metrics');
+                processes.push('static-analysis');
+                parts.push(`${name}: ${metrics.codeLines} lines of code, ${metrics.functions.length} function(s), cyclomatic complexity ${metrics.cyclomaticComplexity}, deepest nesting ${metrics.maxNesting}, maintainability index ${Math.round(metrics.maintainabilityIndex)}/100.`);
+                const complex = metrics.functions.filter(f => f.complexity > 10).sort((x, y) => y.complexity - x.complexity);
+                if (complex.length) {
+                    parts.push(`Most complex: ${complex.slice(0, 3).map(f => `${f.name}() at line ${f.line} (${f.complexity})`).join(', ')}.`);
+                }
+                if (metrics.findings.length) {
+                    parts.push(`Findings: ${metrics.findings.slice(0, 5).map(f => `line ${f.line}: ${f.message} [${f.kind}, ${f.severity}]`).join('; ')}${metrics.findings.length > 5 ? `; and ${metrics.findings.length - 5} more` : ''}.`);
+                } else {
+                    parts.push('No security or performance findings.');
+                }
+            }
+            if (document) {
+                try {
+                    const patterns = await this.openCogService.recognizePatterns({ data: document.text, context: { fileUri: document.uri }, scope: 'file' });
+                    sources.push('pattern-recognition');
+                    processes.push('pattern-matching');
+                    if (patterns.length) {
+                        const top = patterns.slice().sort((x, y) => y.confidence - x.confidence).slice(0, 5);
+                        parts.push(`Patterns recognised: ${top.map(p => `${this.describePattern(p.pattern)} (${Math.round(p.confidence * 100)}%, ${p.instances?.length ?? 0} instance(s))`).join('; ')}.`);
+                        confidences.push(...top.map(p => p.confidence));
+                    } else {
+                        parts.push('Pattern recognition found no patterns in this file.');
+                    }
+                } catch (error) {
+                    failures.push(`pattern recognition failed (${String(error)})`);
+                }
+            }
+        }
+
+        // Atoms whose name matches a word of the question.
+        const words = Array.from(new Set(lower.split(/[^a-z0-9_]+/).filter(word => word.length > 3))).slice(0, 5);
+        const matched: Atom[] = [];
+        for (const word of words) {
+            try {
+                for (const atom of await this.openCogService.queryAtoms({ name: word })) {
+                    if (!matched.some(m => (m.id ?? m.name) === (atom.id ?? atom.name))) {
+                        matched.push(atom);
+                    }
+                }
+            } catch (error) {
+                failures.push(`knowledge query failed (${String(error)})`);
+                break;
+            }
+        }
+        if (matched.length) {
+            sources.push('atomspace');
+            parts.push(`Knowledge base: ${matched.slice(0, 5).map(a => `${a.type} ${a.name ?? a.id}`).join(', ')}${matched.length > 5 ? ` and ${matched.length - 5} more` : ''}.`);
+        }
+
+        try {
+            const result = await this.openCogService.reason({
+                type: document && wantsFile ? 'code-analysis' : 'deductive',
+                atoms: matched,
+                context: { query: userInput, fileUri: document?.uri, code: wantsFile ? document?.text : undefined }
+            });
+            sources.push('reasoning');
+            processes.push(String(result.metadata?.reasoningType ?? (document && wantsFile ? 'code-analysis' : 'deductive')));
+            const conclusions = result.conclusion ?? [];
+            if (result.explanation) {
+                parts.push(result.explanation);
+            }
+            if (conclusions.length) {
+                parts.push(`Conclusion: ${conclusions.slice(0, 5).map(a => a.name ?? a.type).join('; ')}.`);
+                confidences.push(result.confidence);
+            } else if (!result.explanation) {
+                parts.push('The reasoner drew no conclusion from this.');
+            }
+        } catch (error) {
+            failures.push(`reasoning failed (${String(error)})`);
+        }
+
+        if (failures.length) {
+            parts.push(`Not everything could be checked: ${failures.join('; ')}.`);
+        }
+        if (parts.length === 0) {
+            parts.push('The cognitive services returned nothing for this.');
+        }
+        if (document && !wantsFile) {
+            suggestions.push({ text: 'Analyze current file', action: 'analyze-file', confidence: 1 });
+        }
+        if (document && !wantsPatterns) {
+            suggestions.push({ text: 'Show code patterns', action: 'show-patterns', confidence: 1 });
+        }
 
         return {
             id: `assistant-${Date.now()}`,
             type: 'assistant',
-            content: selectedResponse.content,
+            content: parts.join(' '),
             timestamp: new Date().toLocaleTimeString(),
-            reasoning: selectedResponse.reasoning,
-            suggestions: selectedResponse.suggestions
+            // Shown only when a service reported a confidence: the mean of those reported.
+            reasoning: confidences.length ? {
+                confidence: confidences.reduce((sum, c) => sum + c, 0) / confidences.length,
+                sources,
+                cognitiveProcess: Array.from(new Set(processes)).join(', ')
+            } : undefined,
+            suggestions
         };
     }
 
-    protected getCognitiveResponses(input: string): Array<{
-        content: string;
-        reasoning: ChatMessage['reasoning'];
-        suggestions: ChatMessage['suggestions'];
-    }> {
-        const lowerInput = input.toLowerCase();
-        
-        if (lowerInput.includes('analyze') || lowerInput.includes('analysis')) {
-            return [{
-                content: 'I\'ve performed a cognitive analysis of your current context. Based on OpenCog reasoning, I can see patterns in your code that suggest opportunities for refactoring and optimization. The cognitive confidence in these recommendations is high due to strong pattern matching.',
-                reasoning: {
-                    confidence: 0.92,
-                    sources: ['pattern-recognition', 'code-analysis-agent', 'historical-data'],
-                    cognitiveProcess: 'deductive-reasoning'
-                },
-                suggestions: [
-                    { text: 'Show detailed analysis', action: 'detailed-analysis', confidence: 0.95 },
-                    { text: 'Apply suggestions', action: 'apply-suggestions', confidence: 0.88 },
-                    { text: 'Explain reasoning', action: 'explain-reasoning', confidence: 0.82 }
-                ]
-            }];
+    protected describePattern(pattern: any): string {
+        if (typeof pattern === 'string') {
+            return pattern;
         }
-
-        if (lowerInput.includes('help') || lowerInput.includes('how')) {
-            return [{
-                content: 'I can assist you with various development tasks using cognitive intelligence. My reasoning is based on OpenCog\'s symbolic and subsymbolic processing. I analyze patterns, learn from your behavior, and provide contextual assistance.',
-                reasoning: {
-                    confidence: 0.88,
-                    sources: ['knowledge-base', 'user-behavior-patterns'],
-                    cognitiveProcess: 'explanatory-reasoning'
-                },
-                suggestions: [
-                    { text: 'Code analysis', action: 'code-analysis', confidence: 0.9 },
-                    { text: 'Pattern detection', action: 'pattern-detection', confidence: 0.85 },
-                    { text: 'Learning insights', action: 'learning-insights', confidence: 0.78 }
-                ]
-            }];
-        }
-
-        if (lowerInput.includes('pattern') || lowerInput.includes('patterns')) {
-            return [{
-                content: 'I\'ve identified several cognitive patterns in your codebase using OpenCog pattern recognition. These patterns show high coherence and suggest a consistent architectural approach. The cognitive system has learned these patterns through adaptive processing.',
-                reasoning: {
-                    confidence: 0.87,
-                    sources: ['pattern-recognition-agent', 'code-structure-analysis'],
-                    cognitiveProcess: 'pattern-matching'
-                },
-                suggestions: [
-                    { text: 'View pattern details', action: 'view-patterns', confidence: 0.92 },
-                    { text: 'Suggest improvements', action: 'pattern-improvements', confidence: 0.79 },
-                    { text: 'Learn from patterns', action: 'learn-patterns', confidence: 0.73 }
-                ]
-            }];
-        }
-
-        // Default responses
-        return [{
-            content: 'I understand your query and I\'m processing it through cognitive reasoning. Based on the current context and learned patterns, I can provide intelligent assistance tailored to your development workflow.',
-            reasoning: {
-                confidence: 0.75,
-                sources: ['general-knowledge', 'context-analysis'],
-                cognitiveProcess: 'contextual-understanding'
-            },
-            suggestions: [
-                { text: 'Clarify request', action: 'clarify-request', confidence: 0.8 },
-                { text: 'Show capabilities', action: 'show-capabilities', confidence: 0.85 },
-                { text: 'Provide examples', action: 'provide-examples', confidence: 0.7 }
-            ]
-        }];
+        return String(pattern?.name ?? pattern?.type ?? pattern?.description ?? JSON.stringify(pattern)).slice(0, 80);
     }
 
     protected handleSuggestionClick(suggestion: { text: string; action: string; confidence: number }): void {
