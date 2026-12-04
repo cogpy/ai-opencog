@@ -85,6 +85,17 @@ export function decodeNodeName(name: string): string {
     return name.replace(/%(25|7F|[01][0-9A-F])/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
 }
 
+/**
+ * The server writes strings with `std::quoted`, which escapes only the quote and the backslash.
+ * A control character in a string (the ANSI colour codes in the server's own prompt values, for
+ * one) therefore arrives raw, which JSON forbids. Newlines in a reply are replaced by spaces
+ * before it is sent, so any control character left is inside a string and can be escaped in place.
+ */
+function escapeControls(text: string): string {
+    // eslint-disable-next-line no-control-regex
+    return text.replace(/[\u0000-\u001f]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
 function encodeWire(atom: WireAtom): WireAtom {
     return isWireNode(atom)
         ? { type: atom.type, name: encodeNodeName(atom.name) }
@@ -193,8 +204,13 @@ export class CogServerClient {
         const body = await this.limited(() => this.post(line, name));
         let envelope: { content?: Array<{ type?: string; text?: unknown }>; isError?: boolean };
         try {
-            envelope = JSON.parse(body);
+            envelope = JSON.parse(escapeControls(body.trim()));
         } catch {
+            // An error reply quotes the command back without escaping it, so it is not valid JSON.
+            const refusal = /^\{"content": \[\{"type":"text", "text": "(Error: [\s\S]*)"\}\], "isError": true\}$/.exec(body.trim());
+            if (refusal) {
+                throw new CogServerError(`CogServer refused ${name}: ${refusal[1]}`, name);
+            }
             throw new CogServerError(
                 `${this.endpoint.href} did not answer as a CogServer JSON shell (reply starts: ${JSON.stringify(body.slice(0, 80))})`, name);
         }
@@ -211,7 +227,7 @@ export class CogServerClient {
     private async json<T>(name: string, ...args: unknown[]): Promise<T> {
         const text = await this.command(name, ...args);
         try {
-            return JSON.parse(text) as T;
+            return JSON.parse(escapeControls(text.trim())) as T;
         } catch {
             throw new CogServerError(`CogServer answered ${name} with something that is not JSON: ${JSON.stringify(text.slice(0, 80))}`, name);
         }

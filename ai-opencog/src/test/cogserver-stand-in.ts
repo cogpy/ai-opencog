@@ -31,7 +31,8 @@ function retstr(text: string): string {
 }
 
 function reterr(cmd: string): string {
-    return `{"content": [{"type":"text", "text": "Error: Invalid Request - ${cmd.replace(/[\\"\n]/g, ' ')}"}], "isError": true}\n`;
+    // As the server does it: the command is quoted back unescaped, so this is not valid JSON.
+    return `{"content": [{"type":"text", "text": "Error: Invalid Request - ${cmd}"}], "isError": true}\n`;
 }
 
 export class CogServerStandIn {

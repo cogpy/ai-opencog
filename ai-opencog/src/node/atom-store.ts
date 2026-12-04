@@ -410,9 +410,26 @@ export class CogServerAtomStore implements AtomStore {
 
     // --- AtomStore --------------------------------------------------------------------------
 
+    /** The atoms in the outgoing sets below `atom` that the server does not hold yet. */
+    private async newMembers(atom: Atom, known: { nodes: Set<string>; links: Set<string> }): Promise<Array<{ atom: Atom; wire: WireAtom }>> {
+        const members = new Map<string, { atom: Atom; wire: WireAtom }>();
+        const visit = (parent: Atom) => {
+            for (const child of isLink(parent) ? parent.outgoing || [] : []) {
+                const wire = this.toWire(child, known);
+                members.set(wireKey(wire), { atom: child, wire });
+                visit(child);
+            }
+        };
+        visit(atom);
+        const held = await mapLimit([...members.values()], 8, async member => ({ member, held: await this.has(member.wire) }));
+        return held.filter(entry => !entry.held).map(entry => entry.member);
+    }
+
     async add(atom: Atom): Promise<string> {
         const known = await this.types();
         let wire = this.toWire(atom, known);
+        // Members this add brings into existence are this extension's too, with their own values.
+        const created = await this.newMembers(atom, known);
         try {
             await this.client.makeAtom(wire);
         } catch (error) {
@@ -428,6 +445,12 @@ export class CogServerAtomStore implements AtomStore {
         }
         const id = atom.id || contentId(atom);
         await this.writeValues(wire, { ...atom, id });
+        for (const member of created) {
+            await this.writeValues(member.wire, { ...member.atom, id: member.atom.id || contentId(member.atom) });
+            if (member.atom.id) {
+                this.aliases.set(member.atom.id, member.wire);
+            }
+        }
         if (atom.id) {
             this.aliases.set(atom.id, wire);
         }
