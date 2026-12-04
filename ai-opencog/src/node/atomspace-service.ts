@@ -59,6 +59,7 @@ import { KnowledgeManagementServiceImpl } from './knowledge-management-service-i
 import { MultiModalProcessingService } from './multi-modal-processing-service';
 
 import { PLNReasoningEngine, PatternMatchingEngine, CodeAnalysisReasoningEngine } from './reasoning-engines';
+import { AtomStore, createAtomStore } from './atom-store';
 
 /**
  * AtomSpace implementation for storing and managing OpenCog atoms
@@ -66,8 +67,8 @@ import { PLNReasoningEngine, PatternMatchingEngine, CodeAnalysisReasoningEngine 
  */
 @injectable()
 export class AtomSpaceService implements OpenCogService {
-    private atoms: Map<string, Atom> = new Map();
-    private nextAtomId = 1;
+    /** The atoms: in this process, or in a real AtomSpace when OPENCOG_SERVER_URL names a CogServer. */
+    private store: AtomStore;
     private knowledgeManagementService: KnowledgeManagementService;
     
     // Learning and adaptation storage
@@ -90,6 +91,7 @@ export class AtomSpaceService implements OpenCogService {
     private multiModalService: MultiModalProcessingService;
 
     constructor() {
+        this.store = createAtomStore();
         this.knowledgeManagementService = new KnowledgeManagementServiceImpl();
         this.plnEngine = new PLNReasoningEngine();
         this.patternEngine = new PatternMatchingEngine();
@@ -97,38 +99,26 @@ export class AtomSpaceService implements OpenCogService {
         this.multiModalService = new MultiModalProcessingService();
     }
 
+    /** Holds the atoms in the given store from now on; atoms in the previous store are not moved. */
+    useAtomStore(store: AtomStore): this {
+        this.store = store;
+        return this;
+    }
+
     async addAtom(atom: Atom): Promise<string> {
-        const atomId = atom.id || this.generateAtomId();
-        const atomWithId = { ...atom, id: atomId };
-        this.atoms.set(atomId, atomWithId);
-        return atomId;
+        return this.store.add(atom);
     }
 
     async queryAtoms(pattern: AtomPattern): Promise<Atom[]> {
-        const results: Atom[] = [];
-        
-        for (const atom of this.atoms.values()) {
-            if (this.matchesPattern(atom, pattern)) {
-                results.push(atom);
-            }
-        }
-        
-        return results;
+        return (await this.store.find(pattern)).filter(atom => this.matchesPattern(atom, pattern));
     }
 
     async removeAtom(atomId: string): Promise<boolean> {
-        return this.atoms.delete(atomId);
+        return this.store.remove(atomId);
     }
 
     async updateAtom(atomId: string, updates: Partial<Atom>): Promise<boolean> {
-        const existingAtom = this.atoms.get(atomId);
-        if (!existingAtom) {
-            return false;
-        }
-        
-        const updatedAtom = { ...existingAtom, ...updates, id: atomId };
-        this.atoms.set(atomId, updatedAtom);
-        return true;
+        return this.store.update(atomId, updates);
     }
 
     /** The engine a query is routed to, as the telemetry names it. */
@@ -473,37 +463,32 @@ export class AtomSpaceService implements OpenCogService {
     }
 
     async getAtomSpaceSize(): Promise<number> {
-        telemetry.setGauge('atomSpaceSize', this.atoms.size);
-        return this.atoms.size;
+        const size = await this.store.size();
+        telemetry.setGauge('atomSpaceSize', size);
+        return size;
+    }
+
+    /** Where the atoms are held, and for a CogServer its address, version and atom count. */
+    async describeAtomStore(): Promise<Record<string, unknown>> {
+        return this.store.describe();
     }
 
     async clearAtomSpace(): Promise<void> {
-        this.atoms.clear();
-        this.nextAtomId = 1;
+        await this.store.clear();
     }
 
     async exportAtomSpace(): Promise<string> {
-        const atomsArray = Array.from(this.atoms.values());
+        const atomsArray = await this.store.find({});
         return JSON.stringify(atomsArray, null, 2);
     }
 
     async importAtomSpace(data: string): Promise<void> {
         try {
             const atomsArray: Atom[] = JSON.parse(data);
-            this.atoms.clear();
-            
-            for (const atom of atomsArray) {
-                if (atom.id) {
-                    this.atoms.set(atom.id, atom);
-                }
-            }
+            await this.store.load(atomsArray);
         } catch (error) {
             throw new Error(`Failed to import AtomSpace: ${error}`);
         }
-    }
-
-    private generateAtomId(): string {
-        return `atom_${this.nextAtomId++}`;
     }
 
     private matchesPattern(atom: Atom, pattern: AtomPattern): boolean {

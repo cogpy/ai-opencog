@@ -276,3 +276,33 @@ For detailed contribution guidelines, see [docs/guides/COMMUNITY_CONTRIBUTION_GU
 ## License
 
 Eclipse Public License 2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
+
+## Connecting the AtomSpace to a real OpenCog server
+
+By default the atoms live in this process. Set `OPENCOG_SERVER_URL` to the web port of a running
+[CogServer](https://github.com/opencog/cogserver) and they live in its AtomSpace instead:
+
+```bash
+OPENCOG_SERVER_URL=http://localhost:18080
+```
+
+The backend then sends every atom operation to the server's JSON shell (`POST /json`,
+`AtomSpace.makeAtom(...)`, `getAtoms`, `setValue`, `extract`, …). See `src/node/cogserver-client.ts`
+and `src/node/atom-store.ts`.
+
+- An AtomSpace identifies an atom by its content, so an atom's id is its content as JSON unless you give one.
+- Types the server defines are stored as themselves. Types it does not define (`FunctionNode`, `ClassNode`, …)
+  are stored as `(EdgeLink (PredicateNode "ai-opencog:<type>") (ItemNode "<name>"))`, or with a `ListLink`
+  of the outgoing set for a link.
+- Truth values are a `FloatValue` at `(PredicateNode "*-TruthValueKey-*")`. Id, attention value and metadata are
+  kept at `(PredicateNode "*-ai-opencog-*")`.
+- Queries return every atom on the server. Clearing and importing remove only atoms this extension added.
+- If the server is configured but unreachable, operations fail with an error naming it. Nothing falls back to memory.
+
+**Verification status.** The protocol was written from the server's source (atomspace-storage `260d879`,
+cogserver `8a24a3e`) and is tested against a stand-in that reproduces its reply formats
+(`src/test/cogserver-stand-in.ts`). It has not yet been run against a real CogServer. To do that:
+
+```bash
+OPENCOG_LIVE_TEST_URL=http://localhost:18080 npx mocha
+```

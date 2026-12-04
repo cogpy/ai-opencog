@@ -114,7 +114,8 @@ export default new ContainerModule(bind => {
         .onActivation((ctx, service: ProductionOptimizationServiceImpl) => {
             // Each cognitive service is judged healthy by a real call on it, resolved when the check runs.
             const get = <T>(id: symbol) => ctx.container.get<T>(id);
-            service.registerHealthProbe('opencog-service', async () => ({ atoms: await get<any>(OpenCogServiceSymbol).getAtomSpaceSize() }));
+            // With OPENCOG_SERVER_URL set this probe talks to the CogServer, and fails while it is unreachable.
+            service.registerHealthProbe('opencog-service', async () => get<any>(OpenCogServiceSymbol).describeAtomStore());
             service.registerHealthProbe('knowledge-management', async () => ({ graphs: (await get<any>(KnowledgeManagementServiceSymbol).getKnowledgeGraphs()).length }));
             service.registerHealthProbe('reasoning-engines', async () => {
                 await get<any>(DeductiveReasoningServiceSymbol);
