@@ -34,9 +34,14 @@ export interface AtomStore {
     /** Replaces the store's atoms (for a server: the atoms this extension owns) with the given ones. */
     load(atoms: Atom[]): Promise<void>;
     describe(): Promise<Record<string, unknown>>;
+    /** Lets go of any connection held open. */
+    dispose?(): void;
 }
 
-/** Environment variable naming the CogServer, for example `http://localhost:18080`. */
+/**
+ * Environment variable naming the CogServer: `http://localhost:18080` for a connection per
+ * command, `ws://localhost:18080` for websockets that stay open.
+ */
 export const OPENCOG_SERVER_URL = 'OPENCOG_SERVER_URL';
 
 /**
@@ -556,6 +561,10 @@ export class CogServerAtomStore implements AtomStore {
 
     async describe(): Promise<Record<string, unknown>> {
         const [version, atoms] = await Promise.all([this.client.version(), this.size()]);
-        return { kind: this.kind, url: this.client.baseUrl, version, atoms };
+        return { kind: this.kind, url: this.client.baseUrl, transport: this.client.transport, version, atoms };
+    }
+
+    dispose(): void {
+        this.client.close();
     }
 }
