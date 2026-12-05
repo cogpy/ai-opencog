@@ -276,3 +276,40 @@ For detailed contribution guidelines, see [docs/guides/COMMUNITY_CONTRIBUTION_GU
 ## License
 
 Eclipse Public License 2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
+
+## Connecting the AtomSpace to a real OpenCog server
+
+By default the atoms live in this process. Set `OPENCOG_SERVER_URL` to the web port of a running
+[CogServer](https://github.com/opencog/cogserver) and they live in its AtomSpace instead:
+
+```bash
+OPENCOG_SERVER_URL=http://localhost:18080
+```
+
+The backend then sends every atom operation to the server's JSON shell (`POST /json`,
+`AtomSpace.makeAtom(...)`, `getAtoms`, `setValue`, `extract`, …). See `src/node/cogserver-client.ts`
+and `src/node/atom-store.ts`.
+
+- An AtomSpace identifies an atom by its content, so an atom's id is its content as JSON unless you give one.
+- Types the server defines are stored as themselves. Types it does not define (`FunctionNode`, `ClassNode`, …)
+  are stored as `(EdgeLink (PredicateNode "ai-opencog:<type>") (ItemNode "<name>"))`, or with a `ListLink`
+  of the outgoing set for a link.
+- Truth values are a `FloatValue` at `(PredicateNode "*-TruthValueKey-*")`. Id, attention value and metadata are
+  kept at `(PredicateNode "*-ai-opencog-*")`.
+- Queries return every atom on the server. Clearing and importing remove only atoms this extension added.
+- If the server is configured but unreachable, operations fail with an error naming it. Nothing falls back to memory.
+
+**Verification status.** Run against a real CogServer built from source (cogutil `776aaf9`, atomspace `195373c`,
+atomspace-storage `260d879`, cogserver `8a24a3e`; the server reports AtomSpace 5.2.0): the four live specs in
+`src/test/cogserver-atom-store.spec.ts` pass. They cover defined and undefined atom types, every link type the
+extension uses, truth values, metadata, caller-given ids read from a second connection, names with quotes, braces,
+unicode and control characters, the AtomSpace service end to end, and that clearing leaves other atoms alone.
+The live specs are skipped unless a server is named; the rest of the suite uses a stand-in
+(`src/test/cogserver-stand-in.ts`) that reproduces the server's reply formats. To run them:
+
+```bash
+OPENCOG_LIVE_TEST_URL=http://localhost:18080 npx mocha
+```
+
+Two things the real server does that the client allows for: it prints control characters inside strings unescaped
+(its own ANSI prompt values), and its error replies quote the command back unescaped, so neither is valid JSON as sent.
