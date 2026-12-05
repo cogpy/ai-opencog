@@ -286,6 +286,10 @@ By default the atoms live in this process. Set `OPENCOG_SERVER_URL` to the web p
 OPENCOG_SERVER_URL=http://localhost:18080
 ```
 
+Use `ws://localhost:18080` instead to talk over a websocket that stays open (about four times faster for a run of
+commands on a local server). A CogServer admits only as many connections at once as its machine has CPUs, and an
+open websocket holds one of them, so the backend uses a single websocket and closes it after a second idle.
+
 The backend then sends every atom operation to the server's JSON shell (`POST /json`,
 `AtomSpace.makeAtom(...)`, `getAtoms`, `setValue`, `extract`, …). See `src/node/cogserver-client.ts`
 and `src/node/atom-store.ts`.
@@ -300,10 +304,11 @@ and `src/node/atom-store.ts`.
 - If the server is configured but unreachable, operations fail with an error naming it. Nothing falls back to memory.
 
 **Verification status.** Run against a real CogServer built from source (cogutil `776aaf9`, atomspace `195373c`,
-atomspace-storage `260d879`, cogserver `8a24a3e`; the server reports AtomSpace 5.2.0): the four live specs in
-`src/test/cogserver-atom-store.spec.ts` pass. They cover defined and undefined atom types, every link type the
-extension uses, truth values, metadata, caller-given ids read from a second connection, names with quotes, braces,
-unicode and control characters, the AtomSpace service end to end, and that clearing leaves other atoms alone.
+atomspace-storage `260d879`, cogserver `8a24a3e`; the server reports AtomSpace 5.2.0), over both HTTP and websocket:
+the 13 live specs in `src/test/cogserver-atom-store.spec.ts` pass. They cover defined and undefined atom types, every
+link type the extension uses, truth values, metadata, caller-given ids read from a second connection, names with
+quotes, braces, unicode and control characters, 400 commands at once and a long reply, twenty websocket clients
+sharing the server's connection places, the AtomSpace service end to end, and that clearing leaves other atoms alone.
 The live specs are skipped unless a server is named; the rest of the suite uses a stand-in
 (`src/test/cogserver-stand-in.ts`) that reproduces the server's reply formats. To run them:
 

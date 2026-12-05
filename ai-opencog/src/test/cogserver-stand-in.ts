@@ -7,10 +7,13 @@
  * with newlines replaced by spaces, floats printed to six decimals), over the HTTP `POST /json`
  * path of cogserver's `WebServer.cc`, and it keeps a content-addressed store in which adding a
  * link adds its outgoing set and a non-recursive extract is refused while the atom is held.
+ * The same shell is served on a websocket at `/json`, one reply per command, as a real server was
+ * seen to do; a long reply is sent in several frames to exercise reassembly.
  * The formats were transcribed from the source at atomspace-storage 260d879 / cogserver 8a24a3e.
  */
 import * as http from 'http';
 import { AddressInfo } from 'net';
+import WebSocket = require('ws');
 
 type Wire = { type: string; name?: string; outgoing?: Wire[] };
 
@@ -42,6 +45,24 @@ export class CogServerStandIn {
     readonly refusedLinkTypes = new Set<string>();
     readonly commands: string[] = [];
     private server?: http.Server;
+    private sockets?: WebSocket.Server;
+    /** Websocket connections accepted so far. */
+    connections = 0;
+    /** When set, websocket commands are received and never answered. */
+    silent = false;
+
+    get wsUrl(): string {
+        return this.url.replace(/^http/, 'ws');
+    }
+
+    get openSockets(): number {
+        return this.sockets ? this.sockets.clients.size : 0;
+    }
+
+    /** Drops every websocket, as a server restart would. */
+    dropSockets(): void {
+        this.sockets?.clients.forEach(client => client.terminate());
+    }
 
     get url(): string {
         return `http://127.0.0.1:${(this.server!.address() as AddressInfo).port}`;
@@ -62,10 +83,26 @@ export class CogServerStandIn {
                 response.end(body);
             });
         });
+        this.sockets = new WebSocket.Server({ server: this.server, path: '/json' });
+        this.sockets.on('connection', socket => {
+            this.connections++;
+            socket.on('message', data => {
+                if (this.silent) {
+                    return;
+                }
+                const reply = this.interpret(data.toString());
+                // In pieces, as a long reply from the real server may be.
+                for (let at = 0; at < reply.length; at += 1000) {
+                    socket.send(reply.slice(at, at + 1000));
+                }
+            });
+        });
         await new Promise<void>(resolve => this.server!.listen(0, '127.0.0.1', resolve));
     }
 
     async stop(): Promise<void> {
+        this.dropSockets();
+        this.sockets?.close();
         await new Promise<void>(resolve => this.server ? this.server.close(() => resolve()) : resolve());
     }
 

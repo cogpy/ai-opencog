@@ -17,6 +17,7 @@
 import * as http from 'http';
 import * as https from 'https';
 import { URL } from 'url';
+import WebSocket = require('ws');
 
 /**
  * Client for the JSON shell of an OpenCog CogServer.
@@ -30,6 +31,17 @@ import { URL } from 'url';
  *    `AtomSpace.<command>(<args>)`, and every reply is the envelope
  *    `{"content": [{"type":"text", "text": "<result>"}]}`, with `"isError": true` on failure.
  *    `<result>` is `true`, `false`, a version string, or JSON with its newlines replaced by spaces.
+ *  - The same shell is served over a websocket at `/json` on the same port. There the connection
+ *    stays open; each command sent is answered, in order, by one reply ending in a newline
+ *    (observed on a real CogServer; a long reply may arrive as several frames).
+ *
+ * A `http://` (or `https://`) address uses a connection per command; a `ws://` (or `wss://`)
+ * address keeps a websocket open and sends commands down it one at a time.
+ *
+ * The server admits only as many connections at once as the machine it runs on has CPUs
+ * (`opencog/network/SocketManager.cc`); any more wait, unanswered, for one to close. An open
+ * websocket holds one of those places, so by default a single websocket is used, and it is
+ * closed once it has been idle for a moment.
  */
 
 /** An atom as the server's JSON shell reads and writes it. */
@@ -68,6 +80,10 @@ export interface CogServerClientOptions {
     timeoutMs?: number;
     /** Requests in flight at once; each is its own connection, and its own thread on the server. */
     maxConcurrent?: number;
+    /** Websockets used at once when the address is `ws://`. Each holds one of the server's few connection places. Default 1. */
+    maxSockets?: number;
+    /** Milliseconds a websocket may sit idle before it is closed, giving its place on the server back. Default 1000. */
+    idleMs?: number;
 }
 
 /**
@@ -116,6 +132,10 @@ export class CogServerClient {
     private readonly maxConcurrent: number;
     private inFlight = 0;
     private readonly waiting: Array<() => void> = [];
+    /** `websocket` for a ws:// address, otherwise `http`. */
+    readonly transport: 'http' | 'websocket';
+    private readonly sockets: ShellSocket[] = [];
+    private readonly idleMs: number;
 
     constructor(baseUrl: string, options: CogServerClientOptions = {}) {
         let parsed: URL;
@@ -124,13 +144,25 @@ export class CogServerClient {
         } catch {
             throw new CogServerError(`Not a URL: "${baseUrl}". Expected something like http://localhost:18080`);
         }
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            throw new CogServerError(`Unsupported protocol "${parsed.protocol}" in "${baseUrl}": the CogServer JSON shell is reached over http`);
+        if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)) {
+            throw new CogServerError(`Unsupported protocol "${parsed.protocol}" in "${baseUrl}": the CogServer JSON shell is reached over http or ws`);
         }
-        this.baseUrl = parsed.origin;
-        this.endpoint = new URL('/json', parsed.origin);
+        this.transport = parsed.protocol === 'ws:' || parsed.protocol === 'wss:' ? 'websocket' : 'http';
+        // URL.origin is "null" for ws: addresses, so the base is put together by hand.
+        this.baseUrl = `${parsed.protocol}//${parsed.host}`;
+        this.endpoint = new URL('/json', this.baseUrl);
         this.timeoutMs = options.timeoutMs ?? 15000;
-        this.maxConcurrent = Math.max(1, options.maxConcurrent ?? 8);
+        this.maxConcurrent = this.transport === 'websocket'
+            ? Math.max(1, Math.min(options.maxSockets ?? 1, options.maxConcurrent ?? 8))
+            : Math.max(1, options.maxConcurrent ?? 8);
+        this.idleMs = Math.max(0, options.idleMs ?? 1000);
+    }
+
+    /** Closes any websockets held open. The client can still be used; it reconnects on the next command. */
+    close(): void {
+        for (const socket of this.sockets.splice(0)) {
+            socket.close();
+        }
     }
 
     // --- commands of JSCommands.cc --------------------------------------------------------
@@ -201,7 +233,7 @@ export class CogServerClient {
     /** Sends one command and returns the text of the reply. */
     async command(name: string, ...args: unknown[]): Promise<string> {
         const line = `AtomSpace.${name}(${args.map(arg => JSON.stringify(arg)).join(', ')})`;
-        const body = await this.limited(() => this.post(line, name));
+        const body = await this.limited(() => this.transport === 'websocket' ? this.overSocket(line, name) : this.post(line, name));
         let envelope: { content?: Array<{ type?: string; text?: unknown }>; isError?: boolean };
         try {
             envelope = JSON.parse(escapeControls(body.trim()));
@@ -251,6 +283,21 @@ export class CogServerClient {
         }
     }
 
+    /** Sends the command down a websocket that has none in flight; `limited` guarantees there is one to be had. */
+    private overSocket(line: string, name: string): Promise<string> {
+        let socket = this.sockets.find(candidate => candidate.idle);
+        if (!socket) {
+            socket = new ShellSocket(this.endpoint, this.baseUrl, this.timeoutMs, this.idleMs, dead => {
+                const index = this.sockets.indexOf(dead);
+                if (index >= 0) {
+                    this.sockets.splice(index, 1);
+                }
+            });
+            this.sockets.push(socket);
+        }
+        return socket.exchange(line, name);
+    }
+
     private post(line: string, name: string): Promise<string> {
         const payload = Buffer.from(line + '\n', 'utf8');
         const transport = this.endpoint.protocol === 'https:' ? https : http;
@@ -284,5 +331,134 @@ export class CogServerClient {
                 `Cannot reach the CogServer at ${this.baseUrl}: ${error.message}`, name)));
             request.end(payload);
         });
+    }
+}
+
+/**
+ * One websocket to the JSON shell, carrying one command at a time: the reply to a command is
+ * whatever arrives up to the next newline, so a second command is not sent until it has.
+ */
+class ShellSocket {
+    private socket?: WebSocket;
+    private opening?: Promise<WebSocket>;
+    private buffer = '';
+    private pending?: { resolve: (reply: string) => void; reject: (error: Error) => void; name: string; timer: NodeJS.Timeout };
+    private closed = false;
+    private idleTimer?: NodeJS.Timeout;
+
+    constructor(
+        private readonly endpoint: URL,
+        private readonly baseUrl: string,
+        private readonly timeoutMs: number,
+        private readonly idleMs: number,
+        private readonly onDead: (socket: ShellSocket) => void
+    ) { }
+
+    get idle(): boolean {
+        return !this.pending && !this.closed;
+    }
+
+    close(): void {
+        this.fail(new CogServerUnreachableError(`The connection to the CogServer at ${this.baseUrl} was closed`));
+    }
+
+    async exchange(line: string, name: string): Promise<string> {
+        if (this.idleTimer) {
+            clearTimeout(this.idleTimer);
+            this.idleTimer = undefined;
+        }
+        const reply = new Promise<string>((resolve, reject) => {
+            const timer = setTimeout(() => this.fail(new CogServerUnreachableError(this.socket
+                ? `The CogServer at ${this.baseUrl} gave no answer to ${name} within ${this.timeoutMs} ms`
+                : `The CogServer at ${this.baseUrl} did not accept a connection within ${this.timeoutMs} ms. `
+                    + 'It admits only as many connections at once as it has CPUs; others may be holding them', name)),
+                this.timeoutMs);
+            this.pending = { resolve, reject, name, timer };
+        });
+        // The failure may come before the caller is handed the promise; it is still the caller's to handle.
+        reply.catch(() => undefined);
+        try {
+            // No newline is added: the shell evaluates the frame as it is, and an error reply quotes the
+            // command back, so a newline in it would end up inside the reply.
+            (await this.open(name)).send(line);
+        } catch (error) {
+            this.fail(error instanceof CogServerError ? error : new CogServerUnreachableError(
+                `Cannot reach the CogServer at ${this.baseUrl}: ${(error as Error).message}`, name));
+        }
+        return reply;
+    }
+
+    private open(name: string): Promise<WebSocket> {
+        if (this.socket) {
+            return Promise.resolve(this.socket);
+        }
+        if (!this.opening) {
+            this.opening = new Promise<WebSocket>((resolve, reject) => {
+                // The shell runs commands as they arrive; a proxy has no part in a local protocol like this.
+                const socket = new WebSocket(this.endpoint.href, { handshakeTimeout: this.timeoutMs, perMessageDeflate: false });
+                socket.on('open', () => {
+                    this.socket = socket;
+                    resolve(socket);
+                });
+                socket.on('message', (data: WebSocket.RawData) => this.receive(data.toString()));
+                socket.on('unexpected-response', (_request, response) => {
+                    const refused = new CogServerError(`${this.endpoint.href} is not a CogServer JSON websocket (HTTP ${response.statusCode})`, name);
+                    reject(refused);
+                    this.fail(refused);
+                    socket.terminate();
+                });
+                socket.on('error', error => {
+                    const unreachable = new CogServerUnreachableError(`Cannot reach the CogServer at ${this.baseUrl}: ${error.message}`, name);
+                    reject(unreachable);
+                    this.fail(unreachable);
+                });
+                socket.on('close', () => this.fail(new CogServerUnreachableError(
+                    `Lost the connection to the CogServer at ${this.baseUrl}`, this.pending?.name)));
+            });
+        }
+        return this.opening;
+    }
+
+    private receive(text: string): void {
+        this.buffer += text;
+        const end = this.buffer.indexOf('\n');
+        if (end < 0 || !this.pending) {
+            return;
+        }
+        const reply = this.buffer.slice(0, end);
+        this.buffer = this.buffer.slice(end + 1);
+        const { resolve, timer } = this.pending;
+        this.pending = undefined;
+        clearTimeout(timer);
+        // Give the place on the server back if nothing follows soon.
+        this.idleTimer = setTimeout(() => {
+            if (!this.pending) {
+                this.close();
+            }
+        }, this.idleMs);
+        this.idleTimer.unref();
+        resolve(reply);
+    }
+
+    /** Ends the socket: a reply can no longer be matched to its command once one has gone astray. */
+    private fail(error: Error): void {
+        if (this.closed) {
+            return;
+        }
+        this.closed = true;
+        if (this.idleTimer) {
+            clearTimeout(this.idleTimer);
+        }
+        this.onDead(this);
+        if (this.pending) {
+            clearTimeout(this.pending.timer);
+            this.pending.reject(error);
+            this.pending = undefined;
+        }
+        if (this.socket) {
+            this.socket.terminate();
+        } else if (this.opening) {
+            this.opening.then(socket => socket.terminate(), () => undefined);
+        }
     }
 }
